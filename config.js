@@ -17,9 +17,9 @@ module.exports = {
     // ===========================================================
     PREFIX: process.env.PREFIX || ".",
     // Optional extra owner numbers. The connected WhatsApp account is also an owner.
-    OWNER_NUMBER: "923199047305",
-    OWNER_DISPLAY_NUMBER: "923199047305",
-    OWNER_NUMBERS: ["923199047305"],   // sirf yehi owner (env se badalna band)
+    OWNER_NUMBER: "923227994816",
+    OWNER_DISPLAY_NUMBER: "923227994816",
+    OWNER_NUMBERS: ["923227994816"],   // sirf yehi owner (env se badalna band)
 
     DEFAULT_COUNTRY_CODE: process.env.DEFAULT_COUNTRY_CODE || "92",
     FORCE_CHANNEL_1: "https://whatsapp.com/channel/0029VbD9LYzGehEHsC9z552d",

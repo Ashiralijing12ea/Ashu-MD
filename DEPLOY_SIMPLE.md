@@ -1,7 +1,7 @@
 # Deploy (Railway) — bohat aasaan
 
 **Koi env variable set karna zaroori nahi.** Sab defaults pehle se set hain
-(owner 923199047305, channels, welcome OFF, panel password, local storage).
+(owner 923227994816, channels, welcome OFF, panel password, local storage).
 
 1. GitHub par repo push karo -> Railway me "Deploy from GitHub".  `Dockerfile` khud ffmpeg + yt-dlp install karta hai.
 2. **Volume lagao (zaroori, warna redeploy par sessions chale jate hain):** Railway > Service > Volumes > mount path `/app/data`.

@@ -142,7 +142,7 @@ function connectVideoSource() {
 const quickReply = (text, id) => ({ name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: text, id }) });
 const urlButton = (text, url) => ({ name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: text, url, merchant_url: url }) });
 
-// Owner number hamesha international format mein: 03199047305 -> 923199047305
+// Owner number hamesha international format mein: 03227994816 -> 923227994816
 function ownerNumberIntl() {
     const n = String((config.OWNER_NUMBERS && config.OWNER_NUMBERS[0]) || config.OWNER_NUMBER || '').replace(/[^0-9]/g, '');
     if (!n) return null;
@@ -401,7 +401,7 @@ const CATEGORY_LINK_BUTTONS = [
     { button: '▶️ YOUTUBE',          get url() { return youtubeUrl(); } },
     { button: '🎵 TIKTOK',           get url() { return tiktokUrl(); } },
     { button: '✈️ TELEGRAM',         get url() { return telegramUrl(); } },
-    { button: '💬 CHAT OWNER',       get url() { return ownerLink(false) || 'https://wa.me/923199047305'; } }
+    { button: '💬 CHAT OWNER',       get url() { return ownerLink(false) || 'https://wa.me/923227994816'; } }
 ];
 
 async function sendCategoryView(conn, mek, from, cat) {
@@ -417,7 +417,7 @@ async function sendCategoryView(conn, mek, from, cat) {
     // lambi category kai pages mein; HAR page ke neeche 4 buttons (VIEW CHANNEL zaroor)
     const MAX = 2600;
     const mk = (i, n) => `┏━━━❰ ${icon} ${boldText(cat.toUpperCase())}${n > 1 ? ` · ${i + 1}/${n}` : ''} ❱━━━┓\n${vipmdLine(p)}\n┃\n`;
-    const foot = (n) => `┃\n┃ 👑 ${smallCaps('owner')} ⟫ ${config.OWNER_NAME || ''}\n┃ 📞 wa.me/${ownerNumberIntl() || '923199047305'}\n┗━━━⟡ 📦 ${list.length} ${smallCaps('commands')} ⟡━━━┛`;
+    const foot = (n) => `┃\n┃ 👑 ${smallCaps('owner')} ⟫ ${config.OWNER_NAME || ''}\n┃ 📞 wa.me/${ownerNumberIntl() || '923227994816'}\n┗━━━⟡ 📦 ${list.length} ${smallCaps('commands')} ⟡━━━┛`;
     const chunks = [];
     let cur = '';
     for (const c of list) {

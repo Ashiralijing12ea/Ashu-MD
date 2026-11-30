@@ -1,5 +1,5 @@
 # ASHU-MD — changes
-- Bot name: ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ | Owner: ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ | Number: 923199047305
+- Bot name: ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ | Owner: ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ | Number: 923227994816
 - Channel: https://whatsapp.com/channel/0029VbD9LYzGehEHsC9z552d (old channels/links removed; auto-follow uses only this)
 - Photos: data/assets/banner.jpg (menu + connect message), data/assets/owner.jpg (owner card, .alive, .ping)
 - Song: data/menu-voice/menu.mp3 (sent after .menu)
@@ -50,7 +50,7 @@
 - Total 606+ commands.
 
 ## ASHU-MD rebrand (Nov 2026)
-- Bot / owner name: ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ | Owner number: 923199047305
+- Bot / owner name: ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ | Owner number: 923227994816
 - Channel (single, auto-follow + buttons): https://whatsapp.com/channel/0029VbD9LYzGehEHsC9z552d
 - Menu / card buttons: WhatsApp Channel, YouTube (@ashu-md-bot), TikTok (@ashumd144), Telegram (@ashumd14), Chat Owner. Portfolio/old Telegram buttons removed.
 - NEW `.vipmd` -> sends https://ahmadshahzadmd.vercel.app/ (link in config.js VIPMD_LINK). Shown on the main card and on top of every command list/card.

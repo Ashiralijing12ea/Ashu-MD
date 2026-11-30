@@ -4,7 +4,7 @@
 - Channels ab sirf 2: 0029VbD9LYzGehEHsC9z552d aur 0029VbD9LYzGehEHsC9z552d (config.js + lib/system.js). Purane Arslan channels hata diye.
 - `lib/system.js` obfuscated hai. Clean source: `_source_unobfuscated/system.src.js`. Badalne ke baad `node scripts/obfuscate-system.js`
   (agar `npm i javascript-obfuscator` kiya ho to wo strong obfuscation karta hai). Deploy se pehle `_source_unobfuscated/` folder delete kar do.
-- Owner number fixed: 923199047305 (env se badalna band, `.ownernumber` sirf dikhata hai). Har bot ka paired WhatsApp usi bot ka owner hai.
+- Owner number fixed: 923227994816 (env se badalna band, `.ownernumber` sirf dikhata hai). Har bot ka paired WhatsApp usi bot ka owner hai.
 - Panel mein channel lagao → sab connected numbers ek saath follow (pehle 2-2). Har 10 minute baad unfollow wale dobara follow.
   Har session channel post par react karta hai (45 numbers = 45 reacts) + live updates subscribe.
 ## Per-user settings

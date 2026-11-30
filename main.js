@@ -24,7 +24,7 @@ function applySessionConfig(uc) {
         const v = uc && uc[k];
         config[k] = (v !== undefined && v !== null && String(v) !== '') ? v : SESSION_DEFAULTS[k];
     }
-    config.OWNER_DISPLAY_NUMBER = SESSION_DEFAULTS.OWNER_DISPLAY_NUMBER;   // owner number fixed: 923199047305
+    config.OWNER_DISPLAY_NUMBER = SESSION_DEFAULTS.OWNER_DISPLAY_NUMBER;   // owner number fixed: 923227994816
 }
 const SESSION_ROOT = process.env.SESSION_DIR || require('path').join(__dirname, 'session');
 const events = require('./arslan');
@@ -1095,7 +1095,7 @@ async function arslanPair(number, res = null) {
                 const isOwnerNum = isOwnerNumberCheck(senderNumber, senderAlt);
                 // The WhatsApp account paired to this socket owns its own bot.
                 // Explicit configured owners remain supported as additional owners.
-                const isOwner = isMe || isOwnerNum; // paired WhatsApp account + the one configured owner number (923199047305); koi aur owner nahi
+                const isOwner = isMe || isOwnerNum; // paired WhatsApp account + the one configured owner number (923227994816); koi aur owner nahi
                 const isCreator = isOwner;
 
                 if (isOwner && isCmd) {
