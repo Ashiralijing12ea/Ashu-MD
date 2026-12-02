@@ -4,44 +4,48 @@ const os = require('os');
 // =================================================================
 // 🏓 COMMANDE PING (Style Speedtest)
 // =================================================================
+function fmtUptime(sec) {
+    sec = Math.floor(sec);
+    const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60), s2 = sec % 60;
+    return [d ? d + 'd' : '', h ? h + 'h' : '', m ? m + 'm' : '', s2 + 's'].filter(Boolean).join(' ');
+}
+
 cmd({
-    pattern: "Uptime",
-    alias: ["speed"],
-    desc: "Vérifier la latence et les ressources",
+    pattern: "ping",
+    alias: ["speed", "uptime", "latency"],
+    desc: "Bot ki speed (ping), uptime aur RAM check",
     category: "general",
-    react: "👑"
+    react: "🏓",
+    use: ".ping",
+    filename: __filename
 },
-async(conn, mek, m, { from, reply, myquoted }) => {
+async (conn, mek, m, ctx) => {
+    const from = (ctx && ctx.from) || mek.key.remoteJid;
+    const reply = (ctx && ctx.reply) || (t => conn.sendMessage(from, { text: t }, { quoted: mek }));
     try {
         const start = Date.now();
-        
-        // 1. Message d'attente
-        const msg = await conn.sendMessage(from, { text: '*T E S T I N G....*' }, { quoted: myquoted });
-        
-        const end = Date.now();
-        const latency = end - start;
-        
-        // 2. Calcul Mémoire (RAM)
+        const sent = await conn.sendMessage(from, { text: '🏓 *Pinging...*' }, { quoted: mek });
+        const latency = Date.now() - start;
+
         const totalMem = (os.totalmem() / 1024 / 1024).toFixed(0);
-        const freeMem = (os.freemem() / 1024 / 1024).toFixed(0);
-        const usedMem = (totalMem - freeMem).toFixed(0);
+        const usedMem = ((os.totalmem() - os.freemem()) / 1024 / 1024).toFixed(0);
+        const botMem = (process.memoryUsage().rss / 1024 / 1024).toFixed(0);
 
-        // 3. Message Final Stylé
-        const pingMsg = `
-*👑 ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ UPTIME 👑* ⚡
+        const pingMsg =
+`*👑 ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ PING 👑* ⚡
 
-* UPTIME :❯  ${latency}*
+🏓 *Speed:* ${latency} ms
+⏱️ *Uptime:* ${fmtUptime(process.uptime())}
+💾 *RAM:* ${usedMem}MB / ${totalMem}MB
+🤖 *Bot RAM:* ${botMem}MB`;
 
-*👑 RAM :❯ ${usedMem}MB / ${totalMem}MB
-
-`;
-
-        // 4. Édition du message (Effet visuel)
-        await conn.sendMessage(from, { text: pingMsg, edit: msg.key });
-
+        try {
+            await conn.sendMessage(from, { text: pingMsg, edit: sent.key });
+        } catch (_) {
+            await reply(pingMsg);
+        }
     } catch (e) {
-        reply("Error: " + e.message);
+        console.error('[PING] error:', e.message);
+        try { await reply('❌ Ping error: ' + e.message); } catch (_) {}
     }
 });
-
-

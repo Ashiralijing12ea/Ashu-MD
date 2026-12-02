@@ -5,6 +5,67 @@ const yts = require('yt-search');
 const config = require('../config');
 const mediaDl = require('../lib/media-dl');
 
+const axios = require('axios');
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+function toVideo(id, title, seconds, views, channel) {
+    seconds = Number(seconds) || 0;
+    const mm = Math.floor(seconds / 60), ss = String(seconds % 60).padStart(2, '0');
+    return {
+        videoId: id, title: title || 'Drama', seconds,
+        timestamp: seconds >= 3600 ? `${Math.floor(seconds / 3600)}:${String(mm % 60).padStart(2, '0')}:${ss}` : `${mm}:${ss}`,
+        views: Number(views) || 0, author: { name: channel || 'Unknown' },
+        url: `https://www.youtube.com/watch?v=${id}`, thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+    };
+}
+const clockToSec = t => String(t || '').split(':').reduce((a, b) => a * 60 + (Number(b) || 0), 0);
+
+// Backup 1: YouTube search page seedha scrape (ytInitialData)
+async function searchYoutubeHtml(q) {
+    const r = await axios.get('https://www.youtube.com/results', {
+        params: { search_query: q, hl: 'en' }, timeout: 20000, responseType: 'text',
+        headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Cookie: 'CONSENT=YES+1; SOCS=CAI' }
+    });
+    const m = String(r.data).match(/var ytInitialData\s*=\s*(\{.+?\});<\/script>/s);
+    if (!m) throw new Error('ytInitialData not found');
+    const data = JSON.parse(m[1]);
+    const out = [];
+    (function walk(o) {
+        if (!o || typeof o !== 'object') return;
+        if (o.videoRenderer && o.videoRenderer.videoId) {
+            const v = o.videoRenderer;
+            const views = Number(String((v.viewCountText && v.viewCountText.simpleText) || '').replace(/[^\d]/g, '')) || 0;
+            out.push(toVideo(v.videoId, v.title && v.title.runs && v.title.runs[0] && v.title.runs[0].text,
+                clockToSec(v.lengthText && v.lengthText.simpleText), views,
+                v.ownerText && v.ownerText.runs && v.ownerText.runs[0] && v.ownerText.runs[0].text));
+            return;
+        }
+        for (const k of Object.keys(o)) walk(o[k]);
+    })(data);
+    return out;
+}
+
+// Backup 2: Piped / Invidious public APIs (YouTube server IP block kare to)
+const PIPED = ['https://pipedapi.kavin.rocks', 'https://pipedapi.adminforge.de', 'https://api.piped.private.coffee'];
+const INVIDIOUS = ['https://inv.nadeko.net', 'https://yewtu.be', 'https://invidious.nerdvpn.de'];
+async function searchPipedInvidious(q) {
+    for (const base of PIPED) {
+        try {
+            const r = await axios.get(base + '/search', { params: { q, filter: 'videos' }, timeout: 12000, headers: { 'User-Agent': UA } });
+            const items = ((r.data && r.data.items) || []).filter(i => i.url && i.url.includes('v='));
+            if (items.length) return items.map(i => toVideo(i.url.split('v=')[1].split('&')[0], i.title, i.duration, i.views, i.uploaderName));
+        } catch (_) {}
+    }
+    for (const base of INVIDIOUS) {
+        try {
+            const r = await axios.get(base + '/api/v1/search', { params: { q, type: 'video' }, timeout: 12000, headers: { 'User-Agent': UA } });
+            const items = (Array.isArray(r.data) ? r.data : []).filter(i => i.videoId);
+            if (items.length) return items.map(i => toVideo(i.videoId, i.title, i.lengthSeconds, i.viewCount, i.author));
+        } catch (_) {}
+    }
+    return [];
+}
+
 function cleanFileName(value) {
     return String(value || 'drama')
         .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '')
@@ -34,22 +95,23 @@ cmd({
 
         await reply('🔎 Drama search ho raha hai, please wait…');
         let video = null;
-        const pick = vids => vids.find(i => Number(i.seconds) >= 900) || vids.find(i => Number(i.seconds) >= 420) || vids.find(i => Number(i.seconds) >= 180);
-        // 1) yt-search
-        for (const q of [`${query} full episode`, query, `${query} drama`]) {
-            try {
-                const search = await yts(q);
-                video = pick(search.videos || []);
-            } catch (e) { console.warn('[ASHU MD DRAMA] yt-search failed:', e.message); }
-            if (video) break;
-        }
-        // 2) backup: yt-dlp se search (yt-search block/kharab ho to)
-        if (!video) {
-            for (const q of [`${query} full episode`, `${query} drama`, query]) {
-                try { video = pick(await mediaDl.searchYoutube(q, 10)); }
-                catch (e) { console.warn('[ASHU MD DRAMA] yt-dlp search failed:', e.message); }
+        // Lambi video pehle, phir chhoti; kuch na mile to pehli koi bhi 60s+ video
+        const pick = vids => (vids || []).find(i => Number(i.seconds) >= 900) || (vids || []).find(i => Number(i.seconds) >= 420) ||
+            (vids || []).find(i => Number(i.seconds) >= 180) || (vids || []).find(i => Number(i.seconds) >= 60);
+        const queries = [`${query} full episode`, query, `${query} drama`, `${query} urdu drama`];
+        const steps = [
+            ['yt-search', async q => (await yts(q)).videos],
+            ['youtube-html', q => searchYoutubeHtml(q)],
+            ['yt-dlp', q => mediaDl.searchYoutube(q, 10)],
+            ['piped/invidious', q => searchPipedInvidious(q)]
+        ];
+        for (const [name, fn] of steps) {
+            for (const q of queries) {
+                try { video = pick(await fn(q)); }
+                catch (e) { console.warn(`[ASHU MD DRAMA] ${name} failed:`, e.message); break; }
                 if (video) break;
             }
+            if (video) { console.log(`[ASHU MD DRAMA] found via ${name}: ${video.title}`); break; }
         }
         if (!video) return reply('❌ Is naam ka suitable drama nahi mila. Naam thoda badal kar likho (jaise: Ertugrul episode 1).');
 
