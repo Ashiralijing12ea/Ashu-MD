@@ -34,13 +34,22 @@ cmd({
 
         await reply('🔎 Drama search ho raha hai, please wait…');
         let video = null;
+        const pick = vids => vids.find(i => Number(i.seconds) >= 900) || vids.find(i => Number(i.seconds) >= 420) || vids.find(i => Number(i.seconds) >= 180);
+        // 1) yt-search
         for (const q of [`${query} full episode`, query, `${query} drama`]) {
             try {
                 const search = await yts(q);
-                const vids = search.videos || [];
-                video = vids.find(item => Number(item.seconds) >= 900) || vids.find(item => Number(item.seconds) >= 420);
-            } catch (_) { /* agla query */ }
+                video = pick(search.videos || []);
+            } catch (e) { console.warn('[ASHU MD DRAMA] yt-search failed:', e.message); }
             if (video) break;
+        }
+        // 2) backup: yt-dlp se search (yt-search block/kharab ho to)
+        if (!video) {
+            for (const q of [`${query} full episode`, `${query} drama`, query]) {
+                try { video = pick(await mediaDl.searchYoutube(q, 10)); }
+                catch (e) { console.warn('[ASHU MD DRAMA] yt-dlp search failed:', e.message); }
+                if (video) break;
+            }
         }
         if (!video) return reply('❌ Is naam ka suitable drama nahi mila. Naam thoda badal kar likho (jaise: Ertugrul episode 1).');
 
