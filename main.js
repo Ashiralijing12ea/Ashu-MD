@@ -24,10 +24,13 @@ function applySessionConfig(uc) {
         const v = uc && uc[k];
         config[k] = (v !== undefined && v !== null && String(v) !== '') ? v : SESSION_DEFAULTS[k];
     }
-    config.OWNER_DISPLAY_NUMBER = SESSION_DEFAULTS.OWNER_DISPLAY_NUMBER;   // owner number fixed: 923227994816
+    config.OWNER_DISPLAY_NUMBER = SESSION_DEFAULTS.OWNER_DISPLAY_NUMBER;   // owner number env OWNER_NUMBER se (paired account hamesha owner)
 }
 const SESSION_ROOT = process.env.SESSION_DIR || require('path').join(__dirname, 'session');
 const events = require('./arslan');
+const { selectSocketIdentity, stampIdentity } = require('./lib/socket-identity');
+const { useSafeAuthState } = require('./lib/safe-auth-state');
+const sessionSafety = require('./lib/session-safety');
 const { sms } = require('./lib/msg');
 const {
     connectdb,
@@ -135,7 +138,7 @@ function maskNumber(number) {
 
 function requirePanelAuth(req, res, next) {
     // Panel password: Railway variable ASHU_PANEL_TOKEN set ho to wahi chalega, warna ye default password.
-    const configured = process.env.ASHU_PANEL_TOKEN || process.env.AHMAD_PANEL_TOKEN || process.env.AMAN_PANEL_TOKEN || process.env.RIZO_PANEL_TOKEN || '@ashumd14';
+    const configured = process.env.ASHU_PANEL_TOKEN || '';   // panel password sirf env se — default password nahi
     if (!configured) {
         return res.status(503).json({ error: 'Panel is not configured. Set ASHU_PANEL_TOKEN in Railway Variables.' });
     }
@@ -258,7 +261,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
     let stored = [];
     try { stored = await channelStore.list(); } catch (_) {}      // panel se add kiye hue channels
 
-    const enabled = String(config.AUTO_FOLLOW_CHANNEL || 'true') === 'true';
+    const enabled = String(config.AUTO_FOLLOW_CHANNEL || 'false') === 'true';   // default OFF, env AUTO_FOLLOW_CHANNEL=true se on
     if (!enabled) return;
     if (!links.length && !ids.length && !stored.length) return;
 
@@ -728,10 +731,9 @@ async function arslanPair(number, res = null) {
         }
 
         const localCredsPath = path.join(sessionPath, 'creds.json');
-        let localRegistered = false;
-        if (fs.existsSync(localCredsPath)) {
-            try { localRegistered = !!JSON.parse(fs.readFileSync(localCredsPath, 'utf8')).registered; } catch (_) {}
-        }
+        // Corrupt creds.json: pehle .bak se restore, warna quarantine (delete nahi)
+        const inspected = await sessionSafety.inspectSession(sessionPath, (msg, lvl) => arslanLog(`${sanitizedNumber}: ${msg}`, lvl || 'warning'));
+        let localRegistered = !!(inspected.creds && inspected.creds.registered);
 
         if (localRegistered) {
             arslanLog(`Using local session for ${sanitizedNumber}`, 'info');
@@ -747,7 +749,16 @@ async function arslanPair(number, res = null) {
             if (fs.existsSync(sessionPath)) await fs.remove(sessionPath);
         }
 
-        const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
+        // Identity: fresh pairing PURE ANDROID (view-once ke liye); pehle se
+        // paired purani session apni purani presentation par rehti hai taake
+        // identity switch se 401 na aaye (view-once ke liye ek baar re-pair).
+        const peekCreds = inspected.creds || existingSession || null;
+        const identity = selectSocketIdentity(peekCreds);
+        arslanLog(`${sanitizedNumber}: identity=${identity.identity} (${identity.reason})`, 'info');
+        const { state, saveCreds } = await useSafeAuthState(sessionPath, {
+            log: (msg, lvl) => arslanLog(msg, lvl || 'warning')
+        });
+        stampIdentity(state.creds, identity);
         const logger = pino({ level: process.env.NODE_ENV === 'production' ? 'fatal' : 'debug' });
 
         const arslanStore = createarslanStore();
@@ -774,7 +785,7 @@ async function arslanPair(number, res = null) {
             generateHighQualityLinkPreview: false,
             syncFullHistory: false,
             markOnlineOnConnect: false,
-            browser: Browsers.ubuntu('Chrome'),
+            browser: identity.browser,   // fresh = ['Chrome','Android',''] Android class; legacy paired = Ubuntu (na badlo)
             getMessage: async (key) => {
                 const msg = await arslanStore.loadMessage(key.remoteJid, key.id);
                 // unknown message -> undefined (a fake placeholder text here was re-sent to chats on every retry = spam)
@@ -784,6 +795,23 @@ async function arslanPair(number, res = null) {
 
         socketCreationTime.set(sanitizedNumber, Date.now());
         activeSockets.set(sanitizedNumber, conn);
+        // Pairing handshake gate: registration handshake mukammal hone ka
+        // signal internal 'qr' event hai (QR kabhi dikhaya nahi jata — pair
+        // code only). Us se pehle requestPairingCode creds.me set kar deta hai
+        // aur Baileys login node bhej kar connection gira deta hai (428).
+        conn.__pairClosed = false;
+        if (!conn.authState.creds.registered) {
+            conn.__pairReady = new Promise((resolve) => {
+                const onUp = (u) => {
+                    if (u && u.qr) { try { conn.ev.off('connection.update', onUp); } catch (_) {} resolve({ ready: true }); }
+                    else if (u && u.connection === 'close') { conn.__pairClosed = true; try { conn.ev.off('connection.update', onUp); } catch (_) {} resolve({ ready: false }); }
+                };
+                conn.ev.on('connection.update', onUp);
+                setTimeout(() => resolve({ ready: false, timeout: true }), 30000);
+            });
+        } else {
+            conn.ev.on('connection.update', (u) => { if (u && u.connection === 'close') conn.__pairClosed = true; });
+        }
         arslanStore.bind(conn.ev);
         conn.arslanStore = arslanStore;   // vv / antidelete / statussave isi se asli message dhoondte hain
         try { require('./lib/extras-hooks').attach(conn, arslanStore); } catch (e) { arslanLog(`extras hooks failed: ${e.message}`, 'warning'); }
@@ -855,10 +883,13 @@ async function arslanPair(number, res = null) {
         if (!conn.authState.creds.registered) {
             arslanLog(`🔐 Starting NEW pairing for ${sanitizedNumber}`, 'info');
             try {
+                // Handshake gate: pehle registration handshake pura ho, phir code mango
+                const gate = await conn.__pairReady;
+                if (!gate.ready && conn.__pairClosed) throw new Error('Pairing socket handshake ke dauran band ho gaya — dobara code lo');
                 let code = null, lastErr = null;
                 for (let attempt = 1; attempt <= 3 && !code; attempt++) {
                     try {
-                        await delay(attempt === 1 ? 1500 : 2500);
+                        if (attempt > 1) await delay(2500);
                         code = await conn.requestPairingCode(sanitizedNumber, buildCustomPairCode());
                     } catch (e) {
                         lastErr = e;
@@ -866,6 +897,16 @@ async function arslanPair(number, res = null) {
                     }
                 }
                 if (!code) throw lastErr || new Error('Pairing code not received');
+                // Settle: code milna != server ne mana. Socket foran mar jaye to
+                // mara hua code user ko mat do — saaf error do, fresh koshish hogi.
+                const settleMs = Math.max(0, Number(process.env.PAIR_SETTLE_MS || 4000) || 0);
+                const settleStart = Date.now();
+                while (Date.now() - settleStart < settleMs) {
+                    if (conn.__pairClosed || activeSockets.get(sanitizedNumber) !== conn) {
+                        throw new Error('Pairing socket code milne ke baad band ho gaya — mara hua code nahi de raha, thori der baad dobara code lo');
+                    }
+                    await delay(250);
+                }
                 if (/^[A-Z0-9]{8}$/i.test(code)) code = code.slice(0, 4) + '-' + code.slice(4); // ASHU MD-TECH format
                 arslanLog(`Pairing Code: ${code}`, 'success');
                 if (res && !res.headersSent) {
@@ -887,7 +928,10 @@ async function arslanPair(number, res = null) {
         applySendThrottle(conn);
 
         conn.ev.on('creds.update', async () => {
+            stampIdentity(conn.authState.creds, identity);
             await saveCreds();
+            // Sirf genuinely paired creds ka .bak backup (adhoori pairing achha backup nahi mitati)
+            sessionSafety.backupCreds(sessionPath).catch(() => {});
             const fileContent = await fs.readFile(path.join(sessionPath, 'creds.json'), 'utf8');
             const creds = JSON.parse(fileContent);
             const existingSessionCheck = await getSessionFromMongoDB(sanitizedNumber);
@@ -943,7 +987,7 @@ async function arslanPair(number, res = null) {
                             let sentInteractive = false;
                             // Connect par: pehle chhota CONNECTED message, phir EK lambi VIP list mein saari commands
                             try { await conn.sendMessage(userJid, { image: getBotPic(conn), caption: greetText }); } catch (_) { await conn.sendMessage(userJid, { text: greetText }); }
-                            try { await conn.sendMessage(userJid, { text: require('./plugins/carousel-menu').fullListText() }); }
+                            try { await conn.sendMessage(userJid, { text: require('./lib/menu').fullListText() }); }
                             catch (e) { arslanLog(`Full command list failed: ${e.message}`, 'warning'); }
                             sentInteractive = true;
                             greeted = true;
@@ -1095,7 +1139,7 @@ async function arslanPair(number, res = null) {
                 const isOwnerNum = isOwnerNumberCheck(senderNumber, senderAlt);
                 // The WhatsApp account paired to this socket owns its own bot.
                 // Explicit configured owners remain supported as additional owners.
-                const isOwner = isMe || isOwnerNum; // paired WhatsApp account + the one configured owner number (923227994816); koi aur owner nahi
+                const isOwner = isMe || isOwnerNum; // paired WhatsApp account + the one configured owner number (env OWNER_NUMBER); koi aur owner nahi
                 const isCreator = isOwner;
 
                 if (isOwner && isCmd) {
@@ -1245,7 +1289,13 @@ async function arslanPair(number, res = null) {
 // ===========================================================
 // ROUTES
 // ===========================================================
-router.get(['/panel', '/pannel', '/admin'], (req, res) => res.sendFile(path.join(__dirname, 'panel.html')));   // /pannel aur /admin bhi khulenge
+router.get(['/panel', '/pannel', '/admin'], (req, res) => {
+    try {
+        const html = fs.readFileSync(path.join(__dirname, 'panel.html'), 'utf8')
+            .replace(/__OWNER_NUMBER__/g, String(config.OWNER_NUMBER || '').replace(/[^0-9]/g, ''));
+        res.set('Content-Type', 'text/html; charset=utf-8'); res.send(html);
+    } catch (_) { res.sendFile(path.join(__dirname, 'panel.html')); }
+});   // /pannel aur /admin bhi khulenge
 
 router.get('/api/health', (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -1498,7 +1548,7 @@ router.get('/', (req, res) => {
         const verify = process.env.GOOGLE_SITE_VERIFICATION
             ? `<meta name="google-site-verification" content="${String(process.env.GOOGLE_SITE_VERIFICATION).replace(/[^\w-]/g, '')}">`
             : '';
-        const html = pairHtmlRaw.replace(/__SITE_URL__/g, base).replace('<!--GOOGLE_VERIFY-->', verify);
+        const html = pairHtmlRaw.replace(/__SITE_URL__/g, base).replace('<!--GOOGLE_VERIFY-->', verify).replace(/__OWNER_NUMBER__/g, String(config.OWNER_NUMBER || '').replace(/[^0-9]/g, ''));
         res.set('Content-Type', 'text/html; charset=utf-8');
         res.set('Cache-Control', 'public, max-age=300');
         res.send(html);

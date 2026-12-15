@@ -1,7 +1,7 @@
 {
   "name": "ashumd-md-bot",
   "version": "8.0.0",
-  "description": "ASHU-MD v8 — Kashmir menu, mass channel react, pairing fixes, view-once / status-save fixes",
+  "description": "ASHU-MD v8 \u2014 Kashmir menu, mass channel react, pairing fixes, view-once / status-save fixes",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
@@ -11,7 +11,7 @@
     "check:music": "node --check plugins/song.js",
     "check:all": "find . -path ./node_modules -prune -o -name \"*.js\" -type f -print0 | xargs -0 -n1 node --check",
     "check:voice": "node --check plugins/jarvis-voice.js",
-    "postinstall": "node -e \"try{require('./lib/media-dl').ensureYtDlp().then(()=>console.log('yt-dlp ready')).catch(e=>console.log('yt-dlp will be fetched on first use:',e.message))}catch(e){console.log('postinstall skipped:',e.message)}\""
+    "postinstall": "node scripts/patch-baileys.js && node -e \"try{require('./lib/media-dl').ensureYtDlp().then(()=>console.log('yt-dlp ready')).catch(e=>console.log('yt-dlp will be fetched on first use:',e.message))}catch(e){console.log('postinstall skipped:',e.message)}\""
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.0-rc14",
@@ -48,6 +48,6 @@
     "ffmpeg-static": "^5.2.0"
   },
   "engines": {
-    "node": ">=20 <25"
+    "node": ">=22 <25"
   }
 }

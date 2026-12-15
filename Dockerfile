@@ -1,6 +1,6 @@
 # Railway build error "failed to solve: secret Name not found" (apt libatomic1) comes from
 # Railpack's auto-generated build. A plain Dockerfile skips Railpack completely.
-FROM node:20-bookworm-slim
+FROM node:22-bookworm-slim
 
 ENV NODE_ENV=production \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
@@ -11,12 +11,15 @@ ENV NODE_ENV=production \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates python3 python3-pip ffmpeg libatomic1 fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
- && pip3 install --no-cache-dir --break-system-packages -U yt-dlp \
+ && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" \
  && yt-dlp --version
 
 WORKDIR /app
 COPY . .
 RUN npm install --omit=dev --no-audit --no-fund --legacy-peer-deps || npm install --omit=dev --no-audit --no-fund --legacy-peer-deps
+
+# Baileys rc14 pairing fixes (har start par bhi dobara check hote hain)
+RUN node scripts/patch-baileys.js
 
 EXPOSE 8000
 CMD ["node", "index.js"]

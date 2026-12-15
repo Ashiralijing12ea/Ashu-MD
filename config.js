@@ -9,17 +9,17 @@ module.exports = {
     // ===========================================================
     // 1. SESSION & DATABASE
     // ===========================================================
-    SESSION_ID: process.env.SESSION_ID || "MINI BOT",
-    MONGODB_URI: process.env.MONGODB_URI || "mongodb+srv://USERNAME:PASSWORD@CLUSTER.mongodb.net/DATABASE?retryWrites=true&w=majority",
+    SESSION_ID: process.env.SESSION_ID || "",
+    MONGODB_URI: process.env.MONGODB_URI || "",
 
     // ===========================================================
     // 2. BOT INFO
     // ===========================================================
     PREFIX: process.env.PREFIX || ".",
     // Optional extra owner numbers. The connected WhatsApp account is also an owner.
-    OWNER_NUMBER: "923227994816",
-    OWNER_DISPLAY_NUMBER: "923227994816",
-    OWNER_NUMBERS: ["923227994816"],   // sirf yehi owner (env se badalna band)
+    OWNER_NUMBER: process.env.OWNER_NUMBER || "",
+    OWNER_DISPLAY_NUMBER: process.env.OWNER_NUMBER || "",
+    OWNER_NUMBERS: (process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || "").split(",").map(s => s.trim()).filter(Boolean),   // env se; paired account hamesha owner hai
 
     DEFAULT_COUNTRY_CODE: process.env.DEFAULT_COUNTRY_CODE || "92",
     FORCE_CHANNEL_1: "https://whatsapp.com/channel/0029VbD9LYzGehEHsC9z552d",
@@ -87,7 +87,7 @@ module.exports = {
     // ===========================================================
     // 9. CHANNEL AUTO-FOLLOW 🆕
     // ===========================================================
-    AUTO_FOLLOW_CHANNEL: "true",
+    AUTO_FOLLOW_CHANNEL: process.env.AUTO_FOLLOW_CHANNEL || "false",   // default OFF; env AUTO_FOLLOW_CHANNEL=true se on
 AUTO_FOLLOW_CHANNELS: [],
 AUTO_FOLLOW_DELAY: 2000,
 
