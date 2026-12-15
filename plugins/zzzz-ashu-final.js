@@ -136,9 +136,11 @@ cmd({
 // duplicate pattern ka latest handler jeet-ta hai. Is liye purani koi
 // bhi menu copy repo mein reh jaye, .menu yahi chalega:
 // bas 2 messages — banner+cmdlist caption, phir View Channel button.
-const menuLib = require('../lib/menu');
 const menuHandler = async (conn, mek, m, ctx) => {
     try {
+        // Lazy require: lib/menu load fail ho to bhi baqi commands register rahen,
+        // aur error reply mein asal wajah nazar aaye.
+        const menuLib = require('../lib/menu');
         await menuLib.sendMenu(conn, mek, ctx.from || m.chat, {});
     } catch (e) {
         console.error('[MENU-FINAL]', e && e.message);
@@ -202,4 +204,19 @@ cmd({
     };
     const imgCmd = require('../ported-commands/media/img');
     await imgCmd.execute(conn, mek, ctx.args || [], extra);
+});
+
+// ---- .ashufix — deployment proof ----
+// Ye jawab aaye to naya code live hai. Jawab na aaye to Railway par
+// purani deployment chal rahi hai (build fail ya galat service/repo).
+cmd({
+    pattern: 'ashufix',
+    alias: ['fixcheck'],
+    desc: 'Check karo naya fix live hai ya nahi',
+    category: 'system',
+    react: '✅',
+    use: '.ashufix',
+    filename: __filename
+}, async (conn, mek, m, ctx) => {
+    await ctx.reply('✅ Ashu fix v3 live hai — .menu, .del, .block, .unblock, .clear, .img naye walay hain.');
 });
