@@ -218,5 +218,33 @@ cmd({
     use: '.ashufix',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    await ctx.reply('✅ Ashu fix v3 live hai — .menu, .del, .block, .unblock, .clear, .img naye walay hain.');
+    await ctx.reply('✅ Ashu fix v4 live hai — .menu, .del, .block, .unblock, .clear, .img, .jid naye walay hain.');
+});
+
+
+// ---- .jid — chat/group/user JID (reply/mention/chat) ----
+cmd({
+    pattern: 'jid',
+    alias: ['getjid', 'chatid', 'groupid'],
+    desc: 'Chat / Group / User ka JID nikalo',
+    category: 'tools',
+    react: '🆔',
+    use: '.jid  |  reply/mention karke .jid',
+    filename: __filename
+}, async (conn, mek, m, ctx) => {
+    const from = ctx.from || m.chat;
+    try {
+        let jid = null, label = 'Chat';
+        const mentioned = (ctx.mentionedJid && ctx.mentionedJid[0]) ||
+            (mek.message && mek.message.extendedTextMessage && mek.message.extendedTextMessage.contextInfo &&
+             mek.message.extendedTextMessage.contextInfo.mentionedJid &&
+             mek.message.extendedTextMessage.contextInfo.mentionedJid[0]);
+        if (mentioned) { jid = mentioned; label = 'User (mention)'; }
+        else if (m.quoted && (m.quoted.sender || m.quoted.participant)) {
+            jid = m.quoted.sender || m.quoted.participant; label = 'User (quoted message)';
+        } else { jid = from; label = ctx.isGroup ? 'This Group' : 'This Chat'; }
+        await conn.sendMessage(from, { text: `🆔 *${label} JID*\n\n\`\`\`${jid}\`\`\`\n\n_Tap/long-press karke copy karo._` }, { quoted: mek });
+    } catch (e) {
+        await ctx.reply('❌ JID nikalne mein error: ' + e.message);
+    }
 });
