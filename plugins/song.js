@@ -6,15 +6,57 @@ const config = require('../config');
 const axios = require('axios');
 const yts = require('yt-search');
 const mediaDl = require('../lib/media-dl');
+const STR = {
+    song_usage: (v) => `🎵 *${v.bot} MUSIC*\n\nUse: .play song name\nExample: .play a song title`,
+    song_too_big: '❌ Audio bohat bari hai (100MB se zyada).',
+    song_not_found: '❌ Song nahi mila. Dusra naam try karo.',
+    search_timeout: '❌ Search timeout — thori der baad dobara try karo.',
+    song_download_timeout: '❌ Download timeout — thori der baad dobara try karo.',
+    song_hint_ipblock: '🔒 YouTube ne server ka IP block kiya hai.',
+    song_hint_ipblock_reason: (v) => `🔒 YouTube ne server ka IP block kiya hai (cookies: ${v.reason}).\n👉 Railway Variables mein YTDLP_COOKIES_B64 set karein.`,
+    song_hint_network: '🌐 Server se YouTube/internet nahi khul raha (network block).',
+    song_hint_ytdlp: '⚙️ yt-dlp install nahi ho saka. YTDLP_PATH set karein.',
+    song_hint_ffmpeg: '⚙️ ffmpeg missing hai.',
+    song_failed_title: '❌ *Audio download nahi ho saka.*',
+    song_hint_reason: '🧾 *Reason:*',
+    song_hint_nettest: '💡 `.dltest` chala kar dekhein kya block hai.',
+    song_failed_generic: '❌ Audio download nahi ho saka. Thori der baad try karo.'
+};
+const t = (k, vars) => { const s = STR[k] || k; return typeof s === 'function' ? s(vars || {}) : s; };
 
 const CONFIG = {
-    apiTimeout: 12000,
-    downloadTimeout: 60000,
+    apiTimeout: 8000,
+    downloadTimeout: 45000,
     maxAudioSize: 100 * 1024 * 1024,
+    // AREA-4 FIX: poori download koshish ka budget — is se zyada lage to user ko
+    // fail-fast jawab mile, ghanton hang nahi. (Neeche withTimeout dekho.)
+    downloadBudgetMs: 180000,
+    searchTimeout: 15000,
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// AREA-4 FIX: yt-search ke paas apna timeout nahi hota — hang ho jaye to
+// command kabhi khatam nahi hoti thi. Har search ko time-box karo.
+function withTimeout(promise, ms, label) {
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label || 'TIMEOUT')), ms); });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// AREA-4 FIX: chhota search cache (10 min) — wahi gana dobara mange par
+// dobara YouTube search + download ki zaroorat nahi padti.
+const searchCache = new Map();
+function cachedSearch(key) {
+    const hit = searchCache.get(key);
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.video;
+    return null;
+}
+function cacheSearch(key, video) {
+    searchCache.set(key, { at: Date.now(), video });
+    if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value);
+}
 
 function getCobaltConfig() {
     const configuredUrl = String(process.env.COBALT_API_URL || '').trim();
@@ -149,7 +191,7 @@ async function getAudioUrl(youtubeUrl) {
 //  LOADER.TO — secondary fetch for real URL
 // ═══════════════════════════════════════════
 async function resolveLoaderTo(id) {
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 6; i++) {
         try {
             await sleep(1000);
             const r = await axios.get(`https://loader.to/ajax/progress.php?id=${id}`, { timeout: 10000 });
@@ -171,7 +213,7 @@ function extractVideoId(url) {
 // ═══════════════════════════════════════════
 async function downloadAudioBuffer(audioUrl) {
     let lastError;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
         try {
             const res = await axios.get(audioUrl, {
                 responseType: 'arraybuffer',
@@ -201,7 +243,7 @@ async function downloadAudioBuffer(audioUrl) {
         } catch (err) {
             lastError = err;
             console.error(`[ASHU MD MUSIC] Download attempt ${attempt} failed (${err.code || err.response?.status || 'request error'}).`);
-            if (attempt < 3) await sleep(1500);
+            if (attempt < 2) await sleep(1000);
         }
     }
     throw lastError || new Error('Download failed');
@@ -211,13 +253,26 @@ async function downloadAudioBuffer(audioUrl) {
 //  SEARCH
 // ═══════════════════════════════════════════
 async function searchSong(query) {
+    // AREA-4 FIX: YouTube link par yts() baghair timeout ke hang ho sakta tha.
+    // Pehle time-boxed search try karo (title/thumbnail ke liye); slow ho to
+    // URL se seedha kaam chalao, search ka wait na karo.
     if (/youtube\.com|youtu\.be/i.test(query)) {
-        const r = await yts(query);
-        return r?.videos?.[0] || { url: query, title: 'YouTube Audio', timestamp: 'Unknown', author: { name: 'Unknown' } };
+        try {
+            const r = await withTimeout(yts(query), 4000, 'SEARCH_TIMEOUT');   // v32: link par sirf 4s (title/thumbnail ke liye)
+            if (r?.videos?.[0]) return r.videos[0];
+        } catch (_) { /* slow search — URL hi kaafi hai */ }
+        return { url: query, title: 'YouTube Audio', timestamp: 'Unknown', author: { name: 'Unknown' } };
     }
-    const r = await yts(query);
-    if (!r?.videos?.length) throw new Error('NO_RESULT');
-    return r.videos[0];
+    const key = query.toLowerCase();
+    const cached = cachedSearch(key);
+    if (cached) return cached;
+    // Cookies-first search (lib/media-dl.js searchYouTube): cookies lagi hon to
+    // yt-dlp search pehle (cookies ke saath — yt-search scraping IP block par
+    // 15s zaya karke fail hota hai), warna purana order (yt-search pehle).
+    // Kuch na mile to SEARCH_TIMEOUT.
+    const results = await mediaDl.searchYouTube(query);
+    if (results && results.length) { cacheSearch(key, results[0]); return results[0]; }
+    throw new Error('SEARCH_TIMEOUT');
 }
 
 // ═══════════════════════════════════════════
@@ -233,15 +288,21 @@ cmd({
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const query = (ctx.q || '').trim();
+    // User ki .botlanguage (default Urdu) — is command ki replies isi mein
     if (!query) {
-        return ctx.reply(`🎵 *${config.BOT_NAME || '᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽'} MUSIC*\n\nUse: .play song name\nExample: .play a song title`);
+        return ctx.reply(t('song_usage', { bot: config.BOT_NAME || '᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽' }));
     }
 
-    await conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } });
+    conn.sendMessage(ctx.from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
 
     let localReason = '';
+    const _t0 = Date.now();
     try {
-        const video = await searchSong(query);
+        // Family3 disk cache: wahi gaana pehle aa chuka ho to search bhi skip,
+        // sirf card + audio upload. Link par purana raasta.
+        const pre = /youtube\.com|youtu\.be/i.test(query) ? null : mediaDl.mediaCacheLookupQuery('audio', query);
+        const video = pre ? pre.video : await searchSong(query);
+        const searchMs = Date.now() - _t0;
 
         const songCaption =
             `🎵 *${config.BOT_NAME || '᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽'}*\n\n` +
@@ -250,78 +311,107 @@ cmd({
             `⏱️ ${video.timestamp || 'Unknown'}\n\n` +
             `⬇️ Preparing audio…`;
         const thumbnail = video.thumbnail || video.image || video.thumbnails?.[0]?.url;
-        if (thumbnail) {
+        const baseName = (video.title || 'ASHU MD-Song').replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || 'ASHU MD-Song';
+
+        // AREA-4 FIX: poori download koshish (local yt-dlp/ytdl-core + API fallbacks)
+        // ek budget mein bandhi hai. Budget khatam ho to user ko foran jawab mile —
+        // pehle har fallback apna poora timeout kha kar minute-minute hang karta tha.
+        // (Background mein chalti koshish apne timeouts par khud ruk jati hai.)
+        const acquireAudio = (async () => {
+            if (pre) return { buffer: pre.buffer, ext: pre.ext, finalTitle: baseName, cached: 'disk' };
+            let buf = null;
+            let e = 'mp3';
+            let title = baseName;
+            // 1) LOCAL (no API): yt-dlp / ytdl-core
+            let cachedFlag = 'miss';
             try {
-                await conn.sendMessage(ctx.from, {
-                    image: { url: thumbnail },
-                    caption: songCaption
-                }, { quoted: mek });
-            } catch (thumbnailError) {
-                console.warn('[ASHU MD MUSIC] Thumbnail send failed:', thumbnailError.message);
+                const local = await mediaDl.downloadAudio(video.url, { fallbackQuery: video.title });
+                buf = local.buffer;
+                e = local.ext || 'mp3';
+                cachedFlag = local.cached || 'miss';
+            } catch (localErr) {
+                localReason = (localErr.details || [localErr.message]).slice(-3).join('\n');
+                console.warn('[ASHU MD MUSIC] Local download failed, trying API fallbacks:', (localErr.details || [localErr.message]).join(' | '));
+            }
+
+            // 2) LAST RESORT: public APIs (only if local method failed)
+            if (!buf) {
+                let audioData;
+                try { audioData = await getAudioUrl(video.url); }
+                catch (apiErr) { apiErr.localReason = localReason; throw apiErr; }
+                buf = await downloadAudioBuffer(audioData.download);
+                e = 'mp3';
+                if (audioData.title) title = String(audioData.title).replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || baseName;
+            }
+            return { buffer: buf, ext: e, finalTitle: title, cached: cachedFlag };
+        })();
+        // Family3: download PEHLE shuru, card parallel; card wait max 800ms —
+        // thumbnail audio ko kabhi nahi rokta.
+        const _tc = Date.now();
+        const cardP = (async () => {
+            if (thumbnail) {
+                try {
+                    await conn.sendMessage(ctx.from, { image: { url: thumbnail }, caption: songCaption }, { quoted: mek });
+                } catch (thumbnailError) {
+                    console.warn('[ASHU MD MUSIC] Thumbnail send failed:', thumbnailError.message);
+                    await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
+                }
+            } else {
                 await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
             }
-        } else {
-            await conn.sendMessage(ctx.from, { text: songCaption }, { quoted: mek });
-        }
-
-        const baseName = (video.title || 'ASHU MD-Song').replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || 'ASHU MD-Song';
-        let buffer = null;
-        let ext = 'mp3';
-        let finalTitle = baseName;
-
-        // 1) LOCAL (no API): yt-dlp / ytdl-core
-        try {
-            const local = await mediaDl.downloadAudio(video.url, { fallbackQuery: video.title });
-            buffer = local.buffer;
-            ext = local.ext || 'mp3';
-        } catch (localErr) {
-            localReason = (localErr.details || [localErr.message]).slice(-3).join('\n');
-            console.warn('[ASHU MD MUSIC] Local download failed, trying API fallbacks:', (localErr.details || [localErr.message]).join(' | '));
-        }
-
-        // 2) LAST RESORT: public APIs (only if local method failed)
-        if (!buffer) {
-            let audioData;
-            try { audioData = await getAudioUrl(video.url); }
-            catch (apiErr) { apiErr.localReason = localReason; throw apiErr; }
-            buffer = await downloadAudioBuffer(audioData.download);
-            ext = 'mp3';
-            if (audioData.title) finalTitle = String(audioData.title).replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || baseName;
-        }
+        })().then(() => Date.now() - _tc).catch(() => Date.now() - _tc);
+        const _td = Date.now();
+        const acquired = await withTimeout(acquireAudio, CONFIG.downloadBudgetMs, 'DOWNLOAD_TIMEOUT');
+        const downloadMs = Date.now() - _td;
+        const cardMs = await Promise.race([cardP, sleep(800).then(() => -1)]);
+        let buffer = acquired.buffer;
+        let ext = acquired.ext;
+        let finalTitle = acquired.finalTitle;
 
         if (buffer.length > mediaDl.MAX_BYTES) throw new Error('TOO_LARGE');
 
         const mimeMap = { mp3: 'audio/mpeg', m4a: 'audio/mp4', opus: 'audio/ogg; codecs=opus', ogg: 'audio/ogg', webm: 'audio/webm' };
 
+        const _tu = Date.now();
         await conn.sendMessage(ctx.from, {
             audio: buffer,
             mimetype: mimeMap[ext] || 'audio/mpeg',
             fileName: `${finalTitle}.${ext}`,
             ptt: false
         }, { quoted: mek });
+        if (!pre) mediaDl.mediaCacheRememberQuery('audio', query, video, { buffer, ext });
+        mediaDl.speedLog('song', { searchMs, cardMs, downloadMs, uploadMs: Date.now() - _tu, totalMs: Date.now() - _t0, bytes: buffer.length, cache: acquired.cached || 'miss' });
 
-        await conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } });
+        conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (error) {
         console.error('[ASHU MD SONG ERROR]', error.code || error.response?.status || error.message || 'Unknown error');
-        await conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } });
+        conn.sendMessage(ctx.from, { react: { text: '❌', key: mek.key } }).catch(() => {});
 
-        if (error.message === 'TOO_LARGE') return ctx.reply('❌ Audio bohat bari hai (100MB se zyada).');
-        if (error.message === 'NO_RESULT') return ctx.reply('❌ Song nahi mila. Dusra naam try karo.');
+        if (error.message === 'TOO_LARGE') return ctx.reply(t('song_too_big'));
+        if (error.message === 'NO_RESULT') return ctx.reply(t('song_not_found'));
+        if (error.message === 'SEARCH_TIMEOUT') return ctx.reply(t('search_timeout'));
+        if (error.message === 'DOWNLOAD_TIMEOUT') return ctx.reply(t('song_download_timeout'));
         if (error.message === 'ALL_AUDIO_APIS_FAILED') {
             const why = String(error.localReason || localReason || '');
             let hint = '';
-            if (/sign in to confirm|not a bot|cookies/i.test(why)) hint = '🔒 YouTube ne server ka IP block kiya hai.\n👉 Railway Variables mein YTDLP_COOKIES_B64 set karein (browser se export ki hui cookies.txt ka base64).';
-            else if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|getaddrinfo|Unable to download/i.test(why)) hint = '🌐 Server se YouTube/internet nahi khul raha (network block).';
-            else if (/YTDLP_UNAVAILABLE|ENOENT|spawn/i.test(why)) hint = '⚙️ yt-dlp install nahi ho saka. YTDLP_PATH set karein ya GitHub access check karein.';
-            else if (/ffmpeg|ffprobe/i.test(why)) hint = '⚙️ ffmpeg missing hai.';
+            if (/sign in to confirm|not a bot|cookies/i.test(why)) {
+                // Bot-block + cookies nahi lagi to sirf generic hint na do —
+                // asli wajah (MISSING / INVALID_FORMAT / NO_AUTH_COOKIE /
+                // PATH_NOT_FOUND) bhi dikhao. Cookies lagi hon to purani hint.
+                const cs = mediaDl.cookiesStatus();
+                hint = cs.found ? t('song_hint_ipblock') : t('song_hint_ipblock_reason', { reason: cs.reason });
+            }
+            else if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|getaddrinfo|Unable to download/i.test(why)) hint = t('song_hint_network');
+            else if (/YTDLP_UNAVAILABLE|ENOENT|spawn/i.test(why)) hint = t('song_hint_ytdlp');
+            else if (/ffmpeg|ffprobe/i.test(why)) hint = t('song_hint_ffmpeg');
             return ctx.reply(
-                '❌ *Audio download nahi ho saka.*\n\n' +
+                t('song_failed_title') + '\n\n' +
                 (hint ? hint + '\n\n' : '') +
-                (why ? '🧾 *Reason:*\n```' + why.slice(0, 350) + '```\n\n' : '') +
-                '💡 `.nettest` chala kar dekhein kya block hai.'
+                (why ? t('song_hint_reason') + '\n```' + why.slice(0, 350) + '```\n\n' : '') +
+                t('song_hint_nettest')
             );
         }
-        return ctx.reply('❌ Audio could not be downloaded right now. Please try again later.');
+        return ctx.reply(t('song_failed_generic'));
     }
 });
 

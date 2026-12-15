@@ -42,7 +42,7 @@ function providers(prompt, system) {
         } },
         { name: 'princetech', run: async () => {
             const base = (config.apis && config.apis.princetech && config.apis.princetech.baseUrl) || 'https://api.princetechn.com/api';
-            const r = await axios.get(`${base}/ai/ai`, { params: { apikey: 'prince', q: prompt }, timeout: 30000, headers: UA });
+            const r = await axios.get(`${base}/ai/ai`, { params: { apikey: process.env.PRINCE_API_KEY || '', q: prompt }, timeout: 30000, headers: UA });
             return pick(r.data, 'result', 'data', 'response');
         } },
         { name: 'dreaded', run: async () => {

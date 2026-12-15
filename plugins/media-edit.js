@@ -252,7 +252,7 @@ cmd({ pattern: 'vthumb', alias: ['videoframe', 'screenshotvideo', 'framegrab'], 
             await conn.sendMessage(ctx.from, { image: fs.readFileSync(out), caption: `📸 *Frame @ ${t}s*\n${CAP}` }, { quoted: mek });
         });
     });
-cmd({ pattern: 'vaddmusic', alias: ['videomusic', 'addmusic', 'musicvideo'], desc: 'Video mein bg music: .vaddmusic 2', category: 'videoedit', react: '🎶', use: '.vaddmusic [1-5]', filename: __filename },
+cmd({ pattern: 'vaddmusic', alias: ['videomusic', 'addmusic', 'musicvideo'], desc: 'Video mein bg music: .vaddmusic 2', category: 'videoedit', react: '🎶', use: '.vaddmusic [1-2]', filename: __filename },
     async (conn, mek, m, ctx) => {
         const bgm = require('../lib/bgmusic');
         const files = bgm.userMusicFiles();

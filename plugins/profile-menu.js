@@ -1,8 +1,8 @@
 // plugins/profile-menu.js
 //  .profile / .myprofile / .menuprofile  -> requesting user ka profile card (DP + role + bot info)
-//  .cmdlist / .commands / .allcmds / .listcmds -> saari visible commands ki VIP list (registry se auto, 4000 chars par split)
+//  .cmdlist / .commands / .allcmds / .listcmds -> banner + saari Ashu commands ki list + View Channel button (no carousel)
 const { cmd } = require('../arslan');
-const cm = require('./carousel-menu');
+const cm = require('../lib/menu');
 
 cmd({
     pattern: 'profile',
@@ -25,5 +25,5 @@ cmd({
     react: '📋',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    await cm.sendCommandList(conn, ctx.from || m.chat, mek);
+    await cm.sendMenu(conn, mek, ctx.from || m.chat, {});
 });

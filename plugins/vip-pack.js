@@ -269,7 +269,7 @@ ${PRANK_LIST.map(([c, e, d]) => `┃ ${e} *${p}${c}*  ➜ ${d}`).join('\n')}
 
 `;
     try {
-        const cm = require('./carousel-menu');
+        const cm = require('../lib/menu');
         if (cm.sendLinkCard && await cm.sendLinkCard(conn, mek, ctx.from, body)) return;
     } catch (e) { console.error('prank menu card error:', e && e.message); }
     return ctx.reply(body + `\n\n📢 ${config.CHANNEL_LINK || ''}`);

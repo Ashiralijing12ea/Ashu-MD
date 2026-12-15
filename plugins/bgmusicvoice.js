@@ -7,7 +7,7 @@ cmd({
     desc: 'Agli voice note mein khud-ba-khud background music laga do',
     category: 'voice',
     react: '🎶',
-    use: '.bgmusicvoice [1-5] | on | off | list',
+    use: '.bgmusicvoice [1-2] | on | off | list',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const { args, reply } = ctx;
@@ -29,11 +29,11 @@ cmd({
     return reply('*🎶 TAYYAR!*\nAb *agla voice note* record karke bhejein (10 minute ke andar).\nBot usme nayi background music laga kar bhej dega.\n\n_Har baar ke liye:_ `.bgmusicvoice on`');
 });
 
-// .bgmusic1 .. .bgmusic5  — seedhe seedhe 5 alag commands (jaisa chaha gaya):
+// .bgmusic1 .. .bgmusic2  — seedhe seedhe 2 alag commands (jaisa chaha gaya):
 //   .bgmusic1 on  -> hamesha pehla wala music lagta rahega jab tak "off" na ho
 //   .bgmusic1     -> sirf agli voice note ke liye armed (ek baar)
 //   .bgmusic1 off -> is preset ko band karo (bgmusicvoice off jaisa hi)
-for (let i = 1; i <= 5; i++) {
+for (let i = 1; i <= 2; i++) {
     cmd({
         pattern: `bgmusic${i}`,
         desc: `BG music ${i} agli voice note mein laga do`,

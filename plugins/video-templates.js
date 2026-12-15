@@ -51,7 +51,7 @@ ${list}
 ╰━━━━━━━━━━━━━━━━━━━━━━╯
 📌 Video par reply karke: \`.vtemplate viral\`
 🎵 Har template mein gaana (music) khud lagta hai
-🎶 Dusra gaana: \`.vtemplate viral 3\`  (1-5)
+🎶 Dusra gaana: \`.vtemplate viral 2\`  (1-2)
 ✍️ Apna caption: \`.vtemplate viral 2 Ashu MD\`
 ✨ Effects: zoom, glitch, shake, flash, glow, fade, 9:16 blur-fit`
         );

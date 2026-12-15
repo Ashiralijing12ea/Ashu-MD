@@ -232,5 +232,5 @@ cmd({
     react: "📱",
     use: ".ownernumber"
 }, async (conn, mek, m, { reply }) => {
-    return reply("📱 Owner number fixed hai: *923227994816*\n⚠️ Isay badla nahi ja sakta aur koi dusra owner nahi ban sakta.");
+    return reply("📱 Owner number: *" + (require('../config').OWNER_NUMBER || "paired account") + "*\n⚠️ Badalna ho to Railway Variables mein OWNER_NUMBER set karo. Paired account hamesha owner hai.");
 });

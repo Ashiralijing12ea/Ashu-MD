@@ -1,7 +1,7 @@
 // plugins/kashmir.js — v8  🏔️ KASHMIR MENU (20 commands)
 //   Menu:  .kashmir   (ya .menu kashmir)
 //   BG music (voice note par Kashmir ka gaana, music 35% / awaaz 65%):
-//     .kbgmusic1 on  .kbgmusic2 on  .kbgmusic3 on  .kbgmusic4 on   (.kbgmusic1 = sirf agli voice, .kbgmusic1 off = band)
+//     .kbgmusic1 on  .kbgmusic2 on  .kbgmusic3 on   (.kbgmusic1 = sirf agli voice, .kbgmusic1 off = band)
 //     .kbgmusic  = list / off
 //   Media:  .kphoto  .kvideo  .ksong  .kvideosong
 //   Baqi:   .kshayari .ksad .kquote .kdua .kfacts .kfood .kkahwa .knoonchai .kweather .knamaz .kplaces
@@ -23,8 +23,8 @@ const seenMap = new Map();
 const seenIn = (chat, key) => { const k = chat + '|' + key; if (!seenMap.has(k)) seenMap.set(k, new Set()); return seenMap.get(k); };
 const remember = (set, id) => { set.add(id); if (set.size > 80) set.delete(set.values().next().value); };
 
-// ═════════════ 1) KBGMUSIC 1-4 ═════════════
-for (let i = 1; i <= 4; i++) {
+// ═════════════ 1) KBGMUSIC 1-3 ═════════════
+for (let i = 1; i <= 3; i++) {
     cmd({
         pattern: `kbgmusic${i}`,
         desc: `Kashmir BG music ${i}: voice note par gaana (music 35% / awaaz 65%)`,
