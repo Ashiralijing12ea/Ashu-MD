@@ -103,6 +103,79 @@ cmd({
 }, async (conn, mek, m, ctx) => doBlock(conn, mek, m, ctx, 'unblock'));
 
 // .clear — jis chat mein likho, usi chat ki saari chat clear (apni taraf se)
+//
+// v7 root-cause fix (Baileys 7.0.0-rc14, Types/Chat.ts + Socket/chats.ts):
+// 1) `delete: true` chat ko list se delete karta hai, clear nahi karta.
+//    Chat clear ke liye sahi modification `clear: true` hai
+//    (clearChatAction, regular_high app-state patch).
+// 2) lastMessages reverse-chronological hona chahiye aur uska AKHRI
+//    (sab se purana) message chat ka last RECEIVED message hona chahiye —
+//    "requires the last messages till the last message received".
+//    v6 sirf apna bheja hua confirmation message range mein deta tha
+//    (fromMe, received nahi), is liye phone patch ko chup-chaap ignore
+//    kar deta tha: chatModify resolve ho jata, chat waisi ki waisi.
+//    Ab range store (conn.arslanStore) se banti hai: sab se naya message
+//    pehle, aur range last received message par khatam hoti hai.
+// 3) messageTimestamp hamesha seconds mein integer (Long/string/ms
+//    normalize), key.remoteJid asal chat JID (mek.key.remoteJid),
+//    group mein participant bina device-id ke.
+// App-state sync chatModify ke andar hota hai (appPatch pehle collection
+// sync karta hai); app-state key na ho to error throw hota hai, wo
+// [CLEAR] log + short code (C1/C2/...) ke saath reply mein aata hai.
+const clearTs = (v) => {
+    let n = 0;
+    if (v && typeof v === 'object') {
+        if (typeof v.toNumber === 'function') n = v.toNumber();
+        else if (typeof v.low === 'number') n = (v.low >>> 0) + (v.high || 0) * 4294967296;
+    } else n = Number(v) || 0;
+    if (n > 1e12) n = Math.floor(n / 1000); // ms -> seconds
+    return Math.floor(n);
+};
+
+const clearKey = (key, jid) => {
+    const out = { remoteJid: jid, id: key.id, fromMe: !!key.fromMe };
+    if (String(jid).endsWith('@g.us') && key.participant) {
+        const p = String(key.participant).split('@');
+        out.participant = p[0].split(':')[0] + '@' + (p[1] || 's.whatsapp.net');
+    }
+    return out;
+};
+
+function clearRange(conn, mek, jid, from, notice) {
+    const pool = [];
+    const store = conn.arslanStore && conn.arslanStore.messages;
+    if (store) {
+        for (const k of [jid, from, mek.key && mek.key.remoteJidAlt]) {
+            if (k && Array.isArray(store[k])) pool.push(...store[k]);
+        }
+    }
+    pool.push(mek);
+    if (notice && notice.key) pool.push(notice);
+
+    const seen = new Set();
+    const entries = [];
+    for (const msg of pool) {
+        if (!msg || !msg.key || !msg.key.id) continue;
+        const ts = clearTs(msg.messageTimestamp);
+        if (!ts) continue;
+        // Reaction/protocol-only entries asal chat messages nahi hain
+        const types = Object.keys(msg.message || {});
+        if (types.length && types.every(t => t === 'reactionMessage' || t === 'protocolMessage')) continue;
+        const dedupe = msg.key.id + '|' + (msg.key.fromMe ? '1' : '0');
+        if (seen.has(dedupe)) continue;
+        seen.add(dedupe);
+        entries.push({ key: clearKey(msg.key, jid), messageTimestamp: ts });
+    }
+    entries.sort((a, b) => b.messageTimestamp - a.messageTimestamp);
+
+    // Range last received message par khatam ho; received na mile
+    // (self-chat / store khali) to sirf sab se naya message.
+    const recvIdx = entries.findIndex(e => !e.key.fromMe);
+    let range = recvIdx >= 0 ? entries.slice(0, recvIdx + 1) : entries.slice(0, 1);
+    if (range.length > 100) range = [...range.slice(0, 99), range[range.length - 1]];
+    return { range, hasRecv: recvIdx >= 0 };
+}
+
 cmd({
     pattern: 'clear',
     alias: ['clearchat', 'chatclear', 'clearall'],
@@ -113,20 +186,48 @@ cmd({
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const from = ctx.from || m.chat;
+    const jid = (mek.key && mek.key.remoteJid) || from;
     try {
         if (!ctx.isOwner && !mek.key.fromMe) return ctx.reply('🔒 Ye command sirf bot owner ke liye hai.');
-        if (typeof conn.chatModify !== 'function') return ctx.reply('❌ Clear is version mein available nahi.');
-        // Pehle confirmation, phir usi ko last message bana kar poori chat delete —
-        // warna confirmation message chat ko dobara zinda kar deta.
-        let last = { key: mek.key, messageTimestamp: mek.messageTimestamp || Math.floor(Date.now() / 1000) };
+        if (typeof conn.chatModify !== 'function') return ctx.reply('❌ Chat clear nahi ho payi (C0), dobara try karo.');
+        if (!jid || jid === 'status@broadcast' || String(jid).endsWith('@newsletter')) {
+            return ctx.reply('❌ Is chat mein *.clear* nahi chalta.');
+        }
+        // Pehle chhota notice, phir clear — notice bhi range mein shamil hai,
+        // is liye clear kamyab ho to notice samet poori chat saaf ho jati hai
+        // (notice ka gayab hona hi kamyabi ki nishani hai).
+        let notice = null;
         try {
-            const sent = await conn.sendMessage(from, { text: '🧹 Chat clear ho rahi hai…' });
-            if (sent && sent.key) last = { key: sent.key, messageTimestamp: sent.messageTimestamp || Math.floor(Date.now() / 1000) };
+            const sent = await conn.sendMessage(jid, { text: '🧹 Chat clear ho rahi hai…' });
+            if (sent && sent.key) {
+                notice = { key: sent.key, messageTimestamp: sent.messageTimestamp || Math.floor(Date.now() / 1000) };
+                // Phone tak notice pohanch jaye, phir usay range mein reference karo
+                await new Promise(r => setTimeout(r, 700));
+            }
         } catch (_) {}
-        await conn.chatModify({ delete: true, lastMessages: [last] }, from);
+        const { range, hasRecv } = clearRange(conn, mek, jid, from, notice);
+        if (!range.length) throw new Error('no last message for clear range');
+        console.log('[CLEAR] start jid=' + jid +
+            ' alt=' + ((mek.key && mek.key.remoteJidAlt) || '-') +
+            ' range=' + range.length + ' hasRecv=' + hasRecv +
+            ' newest=' + range[0].messageTimestamp +
+            ' oldest=' + range[range.length - 1].messageTimestamp);
+        let timer;
+        try {
+            await Promise.race([
+                conn.chatModify({ clear: true, lastMessages: range }, jid),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('clear timeout')), 45000); })
+            ]);
+        } finally { clearTimeout(timer); }
+        console.log('[CLEAR] ok jid=' + jid + ' range=' + range.length);
     } catch (e) {
-        console.error('[CLEAR]', e && e.message);
-        try { await ctx.reply('❌ Chat clear nahi ho payi, dobara try karo.'); } catch (_) {}
+        const msg = String((e && e.message) || e);
+        const code = /app state key/i.test(msg) ? 'C1'
+            : /not synchronized|409/i.test(msg) ? 'C2'
+            : /timeout/i.test(msg) ? 'C3'
+            : /connection closed/i.test(msg) ? 'C4' : 'C9';
+        console.error('[CLEAR] fail ' + code + ' jid=' + jid + ' ' + msg);
+        try { await ctx.reply('❌ Chat clear nahi ho payi (' + code + '), dobara try karo.'); } catch (_) {}
     }
 });
 
@@ -218,7 +319,7 @@ cmd({
     use: '.ashufix',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    await ctx.reply('✅ Ashu fix v6 live hai — .menu, .del, .block, .unblock, .clear, .img, .jid, .chat naye walay hain.');
+    await ctx.reply('✅ Ashu fix v7 live hai — .menu, .del, .block, .unblock, .clear, .img, .jid, .chat naye walay hain.');
 });
 
 
@@ -242,8 +343,14 @@ cmd({
         if (mentioned) { jid = mentioned; label = 'User (mention)'; }
         else if (m.quoted && (m.quoted.sender || m.quoted.participant)) {
             jid = m.quoted.sender || m.quoted.participant; label = 'User (quoted message)';
-        } else { jid = from; label = ctx.isGroup ? 'This Group' : 'This Chat'; }
-        await conn.sendMessage(from, { text: `🆔 *${label} JID*\n\n\`\`\`${jid}\`\`\`\n\n_Tap/long-press karke copy karo._` }, { quoted: mek });
+        } else { jid = from; label = ctx.isGroup ? 'Group' : 'User'; }
+        // @lid wala chat-id nahi, asal phone JID do (alt maujood ho to)
+        if (jid && String(jid).endsWith('@lid')) {
+            const alt = (mek.key && (mek.key.participantAlt || mek.key.remoteJidAlt)) ||
+                (m.quoted && (m.quoted.senderAlt || m.quoted.participantAlt));
+            if (alt && String(alt).endsWith('@s.whatsapp.net')) jid = alt;
+        }
+        await conn.sendMessage(from, { text: `🆔 *JID* (${label})\n\n\`\`\`${jid}\`\`\`\n\n_Tap/long-press karke copy karo._` }, { quoted: mek });
     } catch (e) {
         await ctx.reply('❌ JID nikalne mein error: ' + e.message);
     }
