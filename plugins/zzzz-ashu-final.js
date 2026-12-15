@@ -218,7 +218,7 @@ cmd({
     use: '.ashufix',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    await ctx.reply('✅ Ashu fix v5 live hai — .menu, .del, .block, .unblock, .clear, .img, .jid naye walay hain.');
+    await ctx.reply('✅ Ashu fix v6 live hai — .menu, .del, .block, .unblock, .clear, .img, .jid, .chat naye walay hain.');
 });
 
 
@@ -246,5 +246,87 @@ cmd({
         await conn.sendMessage(from, { text: `🆔 *${label} JID*\n\n\`\`\`${jid}\`\`\`\n\n_Tap/long-press karke copy karo._` }, { quoted: mek });
     } catch (e) {
         await ctx.reply('❌ JID nikalne mein error: ' + e.message);
+    }
+});
+
+// ---- .chat — AI chat (free APIs, koi hardcoded key nahi) ----
+// Purana .chat plugins/ai.js mein .ai ka alias tha aur Pollinations ko
+// model=openai/mistral bhejta tha — wo models Classic API se hat gaye
+// (400 Invalid model), baqi fallback APIs (vreden/dreaded/ryzendesu)
+// bhi dead hain, is liye .chat bilkul jawab nahi deta tha.
+// Nayi chain (2026-12-16 live test): siputzx metaai -> pollinations
+// (bina model param) -> princetech (sirf PRINCE_API_KEY env ho to)
+// -> AI_API_URLS env wali apni APIs.
+const CHAT_BAD = /free limit reached|legacy text api|being sunset|IMPORTANT NOTICE|route not found|invalid model|rate limit|<html|cloudflare|just a moment/i;
+const chatClean = (t) => String(t || '').replace(/\r/g, '').trim();
+const chatOk = (t) => { t = chatClean(t); return t.length > 1 && !CHAT_BAD.test(t.slice(0, 600)) ? t : null; };
+
+async function chatFetch(url, ms) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ms);
+    try {
+        const r = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (ASHU-MD)' } });
+        const text = await r.text();
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return text;
+    } finally { clearTimeout(timer); }
+}
+
+async function askChat(question) {
+    const prompt = 'You are a helpful friendly assistant inside a WhatsApp bot. Reply in the same language/script the user writes in (Roman Urdu ka jawab Roman Urdu mein). Keep the answer clear and not too long.\n\nUser: ' + question;
+    const q = encodeURIComponent(prompt.slice(0, 1500));
+    const attempts = [
+        ['metaai', async () => {
+            const t = await chatFetch(`https://api.siputzx.my.id/api/ai/metaai?query=${q}`, 40000);
+            let d; try { d = JSON.parse(t); } catch (_) { return chatOk(t); }
+            return chatOk(d && (d.data || d.result || d.response));
+        }],
+        ['pollinations', async () => chatOk(await chatFetch(`https://text.pollinations.ai/${q}?private=true`, 35000))],
+    ];
+    if (process.env.PRINCE_API_KEY) {
+        attempts.push(['princetech', async () => {
+            const t = await chatFetch(`https://api.princetechn.com/api/ai/ai?apikey=${encodeURIComponent(process.env.PRINCE_API_KEY)}&q=${q}`, 30000);
+            let d; try { d = JSON.parse(t); } catch (_) { return chatOk(t); }
+            return chatOk(d && (d.result || d.data || d.response));
+        }]);
+    }
+    for (const u of String(process.env.AI_API_URLS || '').split(',').map(s => s.trim()).filter(Boolean)) {
+        attempts.push(['custom', async () => {
+            const t = await chatFetch(u.replace('{q}', q), 30000);
+            let d; try { d = JSON.parse(t); } catch (_) { return chatOk(t); }
+            return chatOk(d && (d.result || d.data || d.response || d.text || d.answer));
+        }]);
+    }
+    const errors = [];
+    for (const [name, fn] of attempts) {
+        try { const t = await fn(); if (t) return t; errors.push(name + ': empty'); }
+        catch (e) { errors.push(name + ': ' + String((e && e.message) || e).slice(0, 60)); }
+    }
+    const err = new Error('AI APIs jawab nahi de rahi');
+    err.details = errors;
+    throw err;
+}
+
+cmd({
+    pattern: 'chat',
+    alias: ['aichat'],
+    desc: 'AI se chat karo (free)',
+    category: 'ai',
+    react: '💬',
+    use: '.chat <message>',
+    filename: __filename
+}, async (conn, mek, m, ctx) => {
+    const from = ctx.from || m.chat;
+    let question = (ctx.args || []).join(' ').trim();
+    if (!question && m.quoted && m.quoted.text) question = String(m.quoted.text).trim();
+    if (!question) return ctx.reply('💬 *AI CHAT*\n\nUsage: `.chat <message>`\nMisal: `.chat Pakistan ka capital kya hai?`');
+    try { await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }); } catch (_) {}
+    try {
+        const answer = await askChat(question);
+        try { await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }); } catch (_) {}
+        return ctx.reply(`💬 *AI*\n\n${String(answer).slice(0, 3500)}`);
+    } catch (e) {
+        console.error('[CHAT]', ((e && e.details) || [e && e.message]).join(' | '));
+        return ctx.reply('❌ AI abhi jawab nahi de raha, thori der baad phir try karo.');
     }
 });
