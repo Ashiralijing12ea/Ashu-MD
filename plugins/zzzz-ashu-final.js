@@ -104,24 +104,26 @@ cmd({
 
 // .clear — jis chat mein likho, usi chat ki saari chat clear (apni taraf se)
 //
-// v7 root-cause fix (Baileys 7.0.0-rc14, Types/Chat.ts + Socket/chats.ts):
-// 1) `delete: true` chat ko list se delete karta hai, clear nahi karta.
-//    Chat clear ke liye sahi modification `clear: true` hai
-//    (clearChatAction, regular_high app-state patch).
-// 2) lastMessages reverse-chronological hona chahiye aur uska AKHRI
-//    (sab se purana) message chat ka last RECEIVED message hona chahiye —
-//    "requires the last messages till the last message received".
-//    v6 sirf apna bheja hua confirmation message range mein deta tha
-//    (fromMe, received nahi), is liye phone patch ko chup-chaap ignore
-//    kar deta tha: chatModify resolve ho jata, chat waisi ki waisi.
-//    Ab range store (conn.arslanStore) se banti hai: sab se naya message
-//    pehle, aur range last received message par khatam hoti hai.
-// 3) messageTimestamp hamesha seconds mein integer (Long/string/ms
-//    normalize), key.remoteJid asal chat JID (mek.key.remoteJid),
-//    group mein participant bina device-id ke.
-// App-state sync chatModify ke andar hota hai (appPatch pehle collection
-// sync karta hai); app-state key na ho to error throw hota hai, wo
-// [CLEAR] log + short code (C1/C2/...) ke saath reply mein aata hai.
+// v8 root-cause fix (v7 live test: chat clear nahi hui):
+// v7 ka shape sahi tha ({ clear: true, lastMessages }, Baileys rc14
+// chat-utils clearChatAction, regular_high, apiVersion 6) magar range
+// ke sar par bot ka abhi bheja hua synthetic "🧹 clear ho rahi hai"
+// notice tha — phone ne wo message abhi store hi nahi kiya hota jab
+// app-state patch pohanchta hai, to phone range ko chat ke tail se
+// match na karke patch chup-chaap ignore kar deta hai. Self/own-only
+// chat mein to range sirf wahi notice tha (received message koi nahi).
+// v8:
+// 1) Koi pre-notice nahi. Range sirf asal messages: sab se naya pehle,
+//    range last RECEIVED message par khatam (Baileys Types ki shart),
+//    zyada se zyada 20; received na mile/bohat peeche ho to sirf
+//    .clear wala message khud (wo phone par pakka maujood hai).
+// 2) DM mein @lid aur @s.whatsapp.net dono forms par patch: phone chat
+//    ko jis form se key karta hai wahi lagega, doosra inert hai
+//    (index alag hai, dono app-state mein rehte hain).
+// 3) Pehle regular_high resync (app-state drift par patch 409/no-op
+//    ho jata hai), 409/conflict par ek resync+retry.
+// Kamyabi par koi message nahi bhejte — chat khali hona hi saboot hai
+// (.clear wala message bhi gayab). Fail par short code (C1/C2/...).
 const clearTs = (v) => {
     let n = 0;
     if (v && typeof v === 'object') {
@@ -141,23 +143,19 @@ const clearKey = (key, jid) => {
     return out;
 };
 
-function clearRange(conn, mek, jid, from, notice) {
+function clearRange(conn, mek, jid, forms) {
     const pool = [];
     const store = conn.arslanStore && conn.arslanStore.messages;
-    if (store) {
-        for (const k of [jid, from, mek.key && mek.key.remoteJidAlt]) {
-            if (k && Array.isArray(store[k])) pool.push(...store[k]);
-        }
-    }
+    if (store) for (const k of forms) if (Array.isArray(store[k])) pool.push(...store[k]);
     pool.push(mek);
-    if (notice && notice.key) pool.push(notice);
 
+    const now = Math.floor(Date.now() / 1000);
     const seen = new Set();
     const entries = [];
     for (const msg of pool) {
         if (!msg || !msg.key || !msg.key.id) continue;
         const ts = clearTs(msg.messageTimestamp);
-        if (!ts) continue;
+        if (!ts || ts > now + 120) continue;
         // Reaction/protocol-only entries asal chat messages nahi hain
         const types = Object.keys(msg.message || {});
         if (types.length && types.every(t => t === 'reactionMessage' || t === 'protocolMessage')) continue;
@@ -168,11 +166,15 @@ function clearRange(conn, mek, jid, from, notice) {
     }
     entries.sort((a, b) => b.messageTimestamp - a.messageTimestamp);
 
-    // Range last received message par khatam ho; received na mile
-    // (self-chat / store khali) to sirf sab se naya message.
+    // .clear wala message range mein lazmi ho (phone par pakka hai)
+    const mekEntry = entries.find(e => e.key.id === mek.key.id);
     const recvIdx = entries.findIndex(e => !e.key.fromMe);
-    let range = recvIdx >= 0 ? entries.slice(0, recvIdx + 1) : entries.slice(0, 1);
-    if (range.length > 100) range = [...range.slice(0, 99), range[range.length - 1]];
+    let range;
+    if (recvIdx >= 0 && recvIdx < 20 && mekEntry && entries.indexOf(mekEntry) <= recvIdx) {
+        range = entries.slice(0, recvIdx + 1);
+    } else {
+        range = mekEntry ? [mekEntry] : entries.slice(0, 1);
+    }
     return { range, hasRecv: recvIdx >= 0 };
 }
 
@@ -193,37 +195,58 @@ cmd({
         if (!jid || jid === 'status@broadcast' || String(jid).endsWith('@newsletter')) {
             return ctx.reply('❌ Is chat mein *.clear* nahi chalta.');
         }
-        // Pehle chhota notice, phir clear — notice bhi range mein shamil hai,
-        // is liye clear kamyab ho to notice samet poori chat saaf ho jati hai
-        // (notice ka gayab hona hi kamyabi ki nishani hai).
-        let notice = null;
-        try {
-            const sent = await conn.sendMessage(jid, { text: '🧹 Chat clear ho rahi hai…' });
-            if (sent && sent.key) {
-                notice = { key: sent.key, messageTimestamp: sent.messageTimestamp || Math.floor(Date.now() / 1000) };
-                // Phone tak notice pohanch jaye, phir usay range mein reference karo
-                await new Promise(r => setTimeout(r, 700));
+        // DM ke dono JID forms (lid + phone) — phone jis se chat key
+        // karta hai wahi patch lagega. Group mein sirf ek form hai.
+        const forms = [jid];
+        const alt = mek.key && mek.key.remoteJidAlt;
+        if (alt && alt !== jid && !String(jid).endsWith('@g.us')) forms.push(alt);
+        if (from && from !== jid && !forms.includes(from) && !String(jid).endsWith('@g.us')) forms.push(from);
+
+        // App-state drift ho to patch server par 409 / phone par no-op
+        // ho jata hai — pehle regular_high resync kar lo.
+        if (typeof conn.resyncAppState === 'function') {
+            try { await conn.resyncAppState(['regular_high'], false); }
+            catch (e) { console.error('[CLEAR] resync fail: ' + String((e && e.message) || e).slice(0, 120)); }
+        }
+
+        const patchOnce = async (target) => {
+            const { range, hasRecv } = clearRange(conn, mek, target, forms);
+            if (!range.length) throw new Error('no last message for clear range');
+            console.log('[CLEAR] start jid=' + target + ' range=' + range.length +
+                ' hasRecv=' + hasRecv + ' head=' + range[0].key.id + '/' + range[0].messageTimestamp +
+                ' tail=' + range[range.length - 1].key.id + '/' + range[range.length - 1].messageTimestamp);
+            let timer;
+            try {
+                await Promise.race([
+                    conn.chatModify({ clear: true, lastMessages: range }, target),
+                    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('clear timeout')), 45000); })
+                ]);
+            } finally { clearTimeout(timer); }
+            console.log('[CLEAR] ok jid=' + target + ' range=' + range.length);
+        };
+
+        let lastErr = null, okCount = 0;
+        for (const target of forms) {
+            try { await patchOnce(target); okCount++; }
+            catch (e) {
+                lastErr = e;
+                // 409/conflict = app-state version drift: resync karke ek retry
+                if (/409|conflict|not synchronized/i.test(String((e && e.message) || e)) &&
+                    typeof conn.resyncAppState === 'function') {
+                    try {
+                        await conn.resyncAppState(['regular_high'], false);
+                        await patchOnce(target);
+                        okCount++; lastErr = null;
+                    } catch (e2) { lastErr = e2; }
+                }
             }
-        } catch (_) {}
-        const { range, hasRecv } = clearRange(conn, mek, jid, from, notice);
-        if (!range.length) throw new Error('no last message for clear range');
-        console.log('[CLEAR] start jid=' + jid +
-            ' alt=' + ((mek.key && mek.key.remoteJidAlt) || '-') +
-            ' range=' + range.length + ' hasRecv=' + hasRecv +
-            ' newest=' + range[0].messageTimestamp +
-            ' oldest=' + range[range.length - 1].messageTimestamp);
-        let timer;
-        try {
-            await Promise.race([
-                conn.chatModify({ clear: true, lastMessages: range }, jid),
-                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('clear timeout')), 45000); })
-            ]);
-        } finally { clearTimeout(timer); }
-        console.log('[CLEAR] ok jid=' + jid + ' range=' + range.length);
+        }
+        if (!okCount) throw lastErr || new Error('clear failed');
+        // Koi success message nahi — chat khali hona hi saboot hai.
     } catch (e) {
         const msg = String((e && e.message) || e);
         const code = /app state key/i.test(msg) ? 'C1'
-            : /not synchronized|409/i.test(msg) ? 'C2'
+            : /not synchronized|409|conflict/i.test(msg) ? 'C2'
             : /timeout/i.test(msg) ? 'C3'
             : /connection closed/i.test(msg) ? 'C4' : 'C9';
         console.error('[CLEAR] fail ' + code + ' jid=' + jid + ' ' + msg);
@@ -319,39 +342,186 @@ cmd({
     use: '.ashufix',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    await ctx.reply('✅ Ashu fix v7 live hai — .menu, .del, .block, .unblock, .clear, .img, .jid, .chat naye walay hain.');
+    await ctx.reply('✅ Ashu fix v8 live hai — .jid channel link se newsletter JID, .clear naya wala. Baqi .menu, .del, .block, .unblock, .img, .chat v7 walay.');
 });
 
 
-// ---- .jid — chat/group/user JID (reply/mention/chat) ----
+// ---- .jid — channel/group/user/chat JID ----
+// v8 root-cause fix (live: ".jid se newsletter wali aaye na, ye
+// s.whatsapp.net wali aa rahi hai"): v7 handler link ko parse hi nahi
+// karta tha — ctx.q ignore karke seedha chat ka JID de deta tha.
+// Ab pehle link: channel link -> 120363...@newsletter, group invite
+// link -> ...@g.us. Link diya ho to chat JID kabhi fallback nahi.
+// Channel resolve Ahmad bot (pollvoter) wala proven tareeqa hai:
+// Ashu Android identity par newsletterMetadata('invite') ka mex jawab
+// argo binary aata hai (JSON nahi) aur Ashu ke patch-baileys mein
+// mex-nonjson preview patch bhi nahi, is liye:
+//  1) raw w:mex metadata query, poora jawab scan — argo mein bhi
+//     channel JID plaintext hota hai (120363 + 12 digit @newsletter)
+//  2) newsletterMetadata('invite') + error payload scan
+//  3) whatsapp.com/channel/<code> page fetch scan
+// Resolve shuda JID memory cache mein yaad rehta hai.
+const JID_NL_RE = /(120363\d{12})@newsletter/;
+const jidTimeout = (p, ms) => {
+    let t;
+    return Promise.race([Promise.resolve(p),
+        new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); })]
+    ).finally(() => clearTimeout(t));
+};
+const scanForNewsletterJid = (node, depth = 0) => {
+    if (!node || depth > 8) return null;
+    if (Buffer.isBuffer(node) || node instanceof Uint8Array) {
+        const mm = Buffer.from(node).toString('latin1').match(JID_NL_RE);
+        return mm ? mm[1] + '@newsletter' : null;
+    }
+    if (typeof node === 'string') {
+        const mm = node.match(JID_NL_RE);
+        return mm ? mm[1] + '@newsletter' : null;
+    }
+    if (Array.isArray(node)) {
+        for (const x of node) { const r = scanForNewsletterJid(x, depth + 1); if (r) return r; }
+        return null;
+    }
+    if (typeof node === 'object') {
+        if (typeof node.id === 'string' && node.id.endsWith('@newsletter')) return node.id;
+        if (typeof node.jid === 'string' && node.jid.endsWith('@newsletter')) return node.jid;
+        for (const k of Object.keys(node)) {
+            if (k === 'attrs') continue; // apni query ke attrs nahi
+            const r = scanForNewsletterJid(node[k], depth + 1);
+            if (r) return r;
+        }
+    }
+    return null;
+};
+
+async function resolveChannelJid(conn, code) {
+    global.__ashuChJidCache = global.__ashuChJidCache || new Map();
+    const cached = global.__ashuChJidCache.get(code);
+    if (cached) return { jid: cached, source: 'cache' };
+    const tried = [];
+    const done = (jid, source) => {
+        if (jid) global.__ashuChJidCache.set(code, jid);
+        console.log('[JID] channel ' + code + ' -> ' + (jid || 'fail') + ' via ' + source +
+            (tried.length ? ' (tried: ' + tried.join(',') + ')' : ''));
+        return { jid, source, tried };
+    };
+    // 1) Raw mex scan (Android argo par bhi JID milta hai)
+    if (typeof conn.query === 'function') {
+        try {
+            const res = await jidTimeout(conn.query({
+                tag: 'iq',
+                attrs: { id: (conn.generateMessageTag ? conn.generateMessageTag() : String(Date.now())), type: 'get', to: 's.whatsapp.net', xmlns: 'w:mex' },
+                content: [{ tag: 'query', attrs: { query_id: '6620195908089573' }, content: Buffer.from(JSON.stringify({
+                    variables: {
+                        fetch_creation_time: true,
+                        fetch_full_image: true,
+                        fetch_viewer_metadata: true,
+                        input: { key: code, type: 'INVITE' }
+                    }
+                }), 'utf-8') }]
+            }), 8000);
+            const jid = scanForNewsletterJid(res);
+            if (jid) return done(jid, 'mex-raw-scan');
+            tried.push('mex-raw:no-jid');
+        } catch (e) {
+            const jid = scanForNewsletterJid(String((e && e.message) || '')) ||
+                scanForNewsletterJid(e && e.data && e.data.preview);
+            if (jid) return done(jid, 'mex-raw-argo-scan');
+            tried.push('mex-raw:' + String((e && e.message) || e).slice(0, 40));
+        }
+    }
+    // 2) newsletterMetadata invite (+ argo error scan)
+    if (typeof conn.newsletterMetadata === 'function') {
+        try {
+            const meta = await jidTimeout(conn.newsletterMetadata('invite', code), 8000);
+            const jid = (meta && (meta.id || meta.jid)) || scanForNewsletterJid(meta);
+            if (jid && String(jid).endsWith('@newsletter')) return done(jid, 'newsletterMetadata');
+            tried.push('meta:no-jid');
+        } catch (e) {
+            const jid = scanForNewsletterJid(String((e && e.message) || '')) ||
+                scanForNewsletterJid(e && e.data && e.data.preview);
+            if (jid) return done(jid, 'meta-argo-scan');
+            tried.push('meta:' + String((e && e.message) || e).slice(0, 40));
+        }
+    }
+    // 3) Channel page fetch scan
+    try {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 8000);
+        try {
+            const r = await fetch('https://whatsapp.com/channel/' + encodeURIComponent(code),
+                { signal: ctl.signal, headers: { 'User-Agent': 'Mozilla/5.0' } });
+            const html = await r.text();
+            const jid = scanForNewsletterJid(html) ||
+                ((html.match(/"(?:newsletter_?id|newsletterJid|jid|id)"\s*:\s*"(120363\d{12})(?:@newsletter)?"/i) || [])[1]
+                    ? html.match(/"(?:newsletter_?id|newsletterJid|jid|id)"\s*:\s*"(120363\d{12})(?:@newsletter)?"/i)[1] + '@newsletter'
+                    : null);
+            if (jid) return done(jid, 'page');
+            tried.push('page:no-jid');
+        } finally { clearTimeout(t); }
+    } catch (e) { tried.push('page:' + String((e && e.message) || e).slice(0, 40)); }
+    return done(null, 'none');
+}
+
 cmd({
     pattern: 'jid',
     alias: ['getjid', 'chatid', 'groupid'],
-    desc: 'Chat / Group / User ka JID nikalo',
+    desc: 'Channel / Group / User / Chat ka JID nikalo',
     category: 'tools',
     react: '🆔',
-    use: '.jid  |  reply/mention karke .jid',
+    use: '.jid <channel/group link>  |  reply/mention karke .jid  |  .jid',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
     const from = ctx.from || m.chat;
     try {
         let jid = null, label = 'Chat';
-        const mentioned = (ctx.mentionedJid && ctx.mentionedJid[0]) ||
-            (mek.message && mek.message.extendedTextMessage && mek.message.extendedTextMessage.contextInfo &&
-             mek.message.extendedTextMessage.contextInfo.mentionedJid &&
-             mek.message.extendedTextMessage.contextInfo.mentionedJid[0]);
-        if (mentioned) { jid = mentioned; label = 'User (mention)'; }
-        else if (m.quoted && (m.quoted.sender || m.quoted.participant)) {
-            jid = m.quoted.sender || m.quoted.participant; label = 'User (quoted message)';
-        } else { jid = from; label = ctx.isGroup ? 'Group' : 'User'; }
-        // @lid wala chat-id nahi, asal phone JID do (alt maujood ho to)
-        if (jid && String(jid).endsWith('@lid')) {
-            const alt = (mek.key && (mek.key.participantAlt || mek.key.remoteJidAlt)) ||
-                (m.quoted && (m.quoted.senderAlt || m.quoted.participantAlt));
-            if (alt && String(alt).endsWith('@s.whatsapp.net')) jid = alt;
+        const input = String(ctx.q || (ctx.args || []).join(' ') || ctx.text || '').trim();
+        const quotedText = String((m.quoted && (m.quoted.text || m.quoted.body)) || '');
+        const hay = input || quotedText;
+        const chLink = hay.match(/(?:https?:\/\/)?(?:www\.)?whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i);
+        const gcLink = hay.match(/(?:https?:\/\/)?chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]+)/i);
+        const rawNl = hay.match(JID_NL_RE) || hay.match(/\b(120363\d{12})\b/);
+        const rawJid = hay.match(/\b(\d{5,}@(g\.us|s\.whatsapp\.net|lid))\b/);
+
+        if (chLink) {
+            const r = await resolveChannelJid(conn, chLink[1]);
+            if (!r.jid) return ctx.reply('❌ Channel link se newsletter JID nahi mil saka (J1). Link check karke dobara try karo.');
+            jid = r.jid; label = 'Channel';
+        } else if (gcLink) {
+            if (typeof conn.groupGetInviteInfo !== 'function') return ctx.reply('❌ Group link lookup is version mein nahi hai (J2).');
+            const meta = await jidTimeout(conn.groupGetInviteInfo(gcLink[1]), 10000).catch(() => null);
+            jid = meta && meta.id;
+            if (!jid) return ctx.reply('❌ Group invite link se JID nahi mil saka (J2). Link expired ho sakta hai.');
+            label = 'Group';
+        } else if (rawNl) {
+            jid = rawNl[1] + '@newsletter'; label = 'Channel';
+        } else if (rawJid) {
+            jid = rawJid[1]; label = jid.endsWith('@g.us') ? 'Group' : 'User';
+        } else {
+            const ci = ctxInfo(mek);
+            const mentioned = (ctx.mentionedJid && ctx.mentionedJid[0]) || (ci && ci.mentionedJid && ci.mentionedJid[0]);
+            // Channel post par reply/forward ho to contextInfo mein
+            // asal newsletter JID hota hai — wahi do.
+            const ciRemote = ci && ci.remoteJid;
+            if (mentioned) { jid = mentioned; label = 'User (mention)'; }
+            else if (ciRemote && String(ciRemote).endsWith('@newsletter')) { jid = ciRemote; label = 'Channel (quoted post)'; }
+            else if (m.quoted && (m.quoted.sender || m.quoted.participant)) {
+                jid = m.quoted.sender || m.quoted.participant; label = 'User (quoted message)';
+            } else if (ci && ci.participant) { jid = ci.participant; label = 'User (quoted message)'; }
+            else {
+                jid = from;
+                label = String(from).endsWith('@newsletter') ? 'Channel' : ctx.isGroup ? 'Group' : 'User';
+            }
+            // @lid wala chat-id nahi, asal phone JID do (alt maujood ho to)
+            if (jid && String(jid).endsWith('@lid')) {
+                const alt = (mek.key && (mek.key.participantAlt || mek.key.remoteJidAlt)) ||
+                    (m.quoted && (m.quoted.senderAlt || m.quoted.participantAlt));
+                if (alt && String(alt).endsWith('@s.whatsapp.net')) jid = alt;
+            }
         }
         await conn.sendMessage(from, { text: `🆔 *JID* (${label})\n\n\`\`\`${jid}\`\`\`\n\n_Tap/long-press karke copy karo._` }, { quoted: mek });
     } catch (e) {
+        console.error('[JID]', e && e.message);
         await ctx.reply('❌ JID nikalne mein error: ' + e.message);
     }
 });
