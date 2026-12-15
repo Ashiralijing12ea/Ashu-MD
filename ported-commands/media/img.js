@@ -30,8 +30,10 @@ async function fromBing(q) {
 }
 
 async function fromPrince(q) {
+  const key = process.env.PRINCE_API_KEY;
+  if (!key) return [];   // key env mein na ho to ye source skip (baqi sources chalte hain)
   const r = await axios.get('https://api.princetechn.com/api/search/googleimage', {
-    params: { apikey: 'prince', query: q },
+    params: { apikey: key, query: q },
     timeout: 15000,
     headers: { 'User-Agent': UA }
   });

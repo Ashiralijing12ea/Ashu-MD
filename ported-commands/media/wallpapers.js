@@ -1,7 +1,7 @@
 /**
  * Wallpaper Search Plugin
  * Fetches HD wallpapers from PrinceTech API.
- * API: https://api.princetechn.com/api/search/wallpaper?apikey=prince&query=<term>
+ * API: https://api.princetechn.com/api/search/wallpaper?apikey=${encodeURIComponent(process.env.PRINCE_API_KEY || '')}&query=<term>
  */
 
 const axios = require('axios');
@@ -60,7 +60,7 @@ module.exports = {
       const statusMsg = await sock.sendMessage(from, { text: `⏳ Searching wallpapers for *${query}*...` }, { quoted: msg });
       const msgKey = statusMsg.key;
 
-      const apiUrl = `https://api.princetechn.com/api/search/wallpaper?apikey=prince&query=${encodeURIComponent(query)}`;
+      const apiUrl = `https://api.princetechn.com/api/search/wallpaper?apikey=${encodeURIComponent(process.env.PRINCE_API_KEY || '')}&query=${encodeURIComponent(query)}`;
 
       let response;
       try {

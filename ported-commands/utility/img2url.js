@@ -4,7 +4,7 @@ const { downloadMediaMessage } = require('@whiskeysockets/baileys');
 const { sendButtons } = require('../../plugins/utils/button');
 const config = require('../../config');
 
-const IMGBB_API_KEY = '8db492efc937a635b90680a9a860dc85';
+const IMGBB_API_KEY = process.env.IMGBB_API_KEY || '';
 const IMGBB_UPLOAD_URL = 'https://api.imgbb.com/1/upload';
 
 module.exports = {

@@ -1,7 +1,7 @@
 /**
  * Urban Dictionary Plugin – All Definitions in Separate Messages
  * Fetches all definitions for a term and sends each in a formatted message.
- * API: https://api.princetechn.com/api/tools/define?apikey=prince&term=<term>
+ * API: https://api.princetechn.com/api/tools/define?apikey=${encodeURIComponent(process.env.PRINCE_API_KEY || '')}&term=<term>
  */
 
 const axios = require('axios');
@@ -71,7 +71,7 @@ module.exports = {
       const statusMsg = await sock.sendMessage(from, { text: `⏳ Searching for *${term}*...` }, { quoted: msg });
       const msgKey = statusMsg.key;
 
-      const apiUrl = `https://api.princetechn.com/api/tools/define?apikey=prince&term=${encodeURIComponent(term)}`;
+      const apiUrl = `https://api.princetechn.com/api/tools/define?apikey=${encodeURIComponent(process.env.PRINCE_API_KEY || '')}&term=${encodeURIComponent(term)}`;
 
       let response;
       try {
