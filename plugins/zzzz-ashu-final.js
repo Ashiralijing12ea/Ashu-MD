@@ -150,7 +150,7 @@ const menuHandler = async (conn, mek, m, ctx) => {
 cmd({
     pattern: 'menu',
     alias: ['m', 'help', 'allmenu', 'fullmenu', 'commandlist'],
-    desc: 'Bot menu (banner + saari commands + channel button)',
+    desc: 'Bot menu (banner + saari commands ek hi message mein, View Channel list ke neeche)',
     category: 'system',
     react: '⚡',
     use: '.menu',
@@ -168,7 +168,7 @@ cmd({
 cmd({
     pattern: 'cmenu',
     alias: ['swipemenu', 'cardmenu', 'cmenu1'],
-    desc: 'Bot menu (banner + saari commands + channel button)',
+    desc: 'Bot menu (banner + saari commands ek hi message mein, View Channel list ke neeche)',
     category: 'system',
     react: '📜',
     use: '.cmenu',
@@ -218,7 +218,7 @@ cmd({
     use: '.ashufix',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    await ctx.reply('✅ Ashu fix v4 live hai — .menu, .del, .block, .unblock, .clear, .img, .jid naye walay hain.');
+    await ctx.reply('✅ Ashu fix v5 live hai — .menu, .del, .block, .unblock, .clear, .img, .jid naye walay hain.');
 });
 
 
