@@ -1,6 +1,8 @@
 node_modules
 .git
 *.md
+*.zip
+_source_unobfuscated
 session
 sessions
 auth_info*
