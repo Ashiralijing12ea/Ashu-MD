@@ -1,8 +1,10 @@
 /**
- * .img <search> — sahi photo search.
- * DuckDuckGo (titles ke saath) -> Bing (titles ke saath) -> Wikimedia.
- * Sirf wohi photos bheji jati hain jinke title mein search ke saare
- * lafz hon — galat bande ki photo nahi aayegi. Sources mix nahi hote.
+ * .img <search> — Google-jaisi sahi photo search.
+ * Google Custom Search (agar GOOGLE_CSE_KEY + GOOGLE_CSE_CX env hon)
+ * -> Bing exact-phrase -> DuckDuckGo exact-phrase -> Wikimedia.
+ * SAKHT rule: sirf wohi photo jayegi jiske TITLE mein search ke SAARE
+ * lafz hon. Kamzor match kabhi nahi bhejte — galat bande ki photo
+ * bhejne se behtar hai kam photos jayen. Caption mein title aata hai.
  */
 const axios = require('axios');
 const crypto = require('crypto');
@@ -22,23 +24,17 @@ function rankRelevant(items, query) {
   const toks = tokensOf(query);
   if (!toks.length) return items;
   const qNorm = norm(query);
-  const tier = (it) => {
+  return items.filter((it) => {
     const title = norm(it.title);
-    const hay = title + ' ' + norm(decodeURIComponent(String(it.url || '')).replace(/[-_/]+/g, ' '));
-    const inTitle = toks.filter(t => title.split(' ').map(stem).includes(t)).length;
-    const inHay = toks.filter(t => hay.split(' ').map(stem).includes(t)).length;
+    const titleWords = title.split(' ').map(stem);
+    const inTitle = toks.filter(t => titleWords.includes(t)).length;
+    if (inTitle !== toks.length) return false;
+    // Bare title ("Maryam Nawaz - IMDb") jiske URL mein koi token na ho
+    // aksar galat bande ka hota hai — bahar.
     const bare = title.replace(/\s+(imdb|wikipedia|facebook|instagram|twitter|x|pinterest|youtube)$/, '') === qNorm
       && !toks.some(t => norm(String(it.url || '')).includes(t));
-    if (!bare && inTitle === toks.length) return 1;
-    if (!bare && toks.length >= 3 && inTitle >= toks.length - 1 && inHay === toks.length) return 1;
-    if (inTitle >= Math.ceil(toks.length / 2) || inHay >= Math.ceil(toks.length / 2)) return 2;
-    return 3;
-  };
-  const t1 = items.filter(i => tier(i) === 1);
-  if (t1.length >= MAX_SEND) return t1;
-  const t2 = items.filter(i => tier(i) === 2);
-  if (t1.length + t2.length >= MAX_SEND) return [...t1, ...t2];
-  return [...t1, ...t2, ...items.filter(i => tier(i) === 3)];
+    return !bare;
+  });
 }
 
 function dedupe(items) {
@@ -55,15 +51,27 @@ function dedupe(items) {
   return out;
 }
 
+async function fromGoogle(q) {
+  const key = process.env.GOOGLE_CSE_KEY, cx = process.env.GOOGLE_CSE_CX;
+  if (!key || !cx) throw new Error('google cse env not set');
+  const r = await axios.get('https://www.googleapis.com/customsearch/v1', {
+    params: { key, cx, q: `"${q}"`, searchType: 'image', num: 10, safe: 'active', imgSize: 'large' },
+    timeout: 15000, headers: { 'User-Agent': UA }
+  });
+  return ((r.data && r.data.items) || [])
+    .filter(x => x.link)
+    .map(x => ({ url: x.link, title: x.title || '' }));
+}
+
 async function fromDuckDuckGo(q) {
   const page = await axios.get('https://duckduckgo.com/', {
-    params: { q, iax: 'images', ia: 'images' },
+    params: { q: `"${q}"`, iax: 'images', ia: 'images' },
     timeout: 15000, headers: { 'User-Agent': UA }, responseType: 'text'
   });
   const m = String(page.data || '').match(/vqd=["']?([\d-]+)["']?/);
   if (!m) throw new Error('ddg token not found');
   const r = await axios.get('https://duckduckgo.com/i.js', {
-    params: { l: 'us-en', o: 'json', q, vqd: m[1], f: ',,,,,', p: '1' },
+    params: { l: 'us-en', o: 'json', q: `"${q}"`, vqd: m[1], f: ',,,,,', p: '1' },
     timeout: 15000, headers: { 'User-Agent': UA, Referer: 'https://duckduckgo.com/' }
   });
   return ((r.data && r.data.results) || [])
@@ -73,7 +81,7 @@ async function fromDuckDuckGo(q) {
 
 async function fromBing(q) {
   const r = await axios.get('https://www.bing.com/images/search', {
-    params: { q, form: 'HDRSC2', first: 1, adlt: 'moderate' },
+    params: { q: `"${q}"`, form: 'HDRSC2', first: 1, adlt: 'strict' },
     timeout: 20000,
     headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
     responseType: 'text'
@@ -105,18 +113,18 @@ async function fromWikimedia(q) {
 }
 
 async function findImages(q) {
-  const sources = [['duckduckgo', fromDuckDuckGo], ['bing', fromBing], ['wikimedia', fromWikimedia]];
+  const sources = [['google', fromGoogle], ['bing', fromBing], ['duckduckgo', fromDuckDuckGo], ['wikimedia', fromWikimedia]];
+  let pool = [], used = [];
   for (const [name, fn] of sources) {
     try {
-      const items = dedupe(await fn(q));
-      if (!items.length) continue;
-      const ranked = rankRelevant(items, q);
-      if (ranked.length) return { name, items: ranked };
+      const items = rankRelevant(dedupe(await fn(q)), q);
+      if (items.length) { pool = dedupe([...pool, ...items]); used.push(name); }
+      if (pool.length >= MAX_SEND) break;
     } catch (e) {
       console.log(`[IMG] ${name} failed:`, e.message);
     }
   }
-  return { name: null, items: [] };
+  return { name: used.join('+') || null, items: pool };
 }
 
 async function download(url) {
@@ -138,6 +146,7 @@ async function download(url) {
 }
 
 module.exports = {
+  _findImages: findImages, _rankRelevant: rankRelevant,
   name: 'img',
   aliases: ['googleimage', 'image', 'imagesearch'],
   category: 'media',
