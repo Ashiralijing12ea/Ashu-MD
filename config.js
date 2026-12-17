@@ -22,7 +22,7 @@ module.exports = {
     OWNER_NUMBERS: (process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || "").split(",").map(s => s.trim()).filter(Boolean),   // env se; paired account hamesha owner hai
 
     DEFAULT_COUNTRY_CODE: process.env.DEFAULT_COUNTRY_CODE || "92",
-    FORCE_CHANNEL_1: "https://whatsapp.com/channel/0029VbD9LYzGehEHsC9z552d",
+    FORCE_CHANNEL_1: "https://whatsapp.com/channel/0029Vb94bsCJpe8YZGxCXQ2F",
     FORCE_CHANNEL_2: "",
     BOT_NAME: process.env.BOT_NAME || "᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽",
     OWNER_NAME: process.env.OWNER_NAME || "᯽𝐀𝐒𝐇𝐈𝐑 𝐁𝐀𝐃𝐒𝐇𝐀𝐇᯽",
@@ -70,7 +70,7 @@ module.exports = {
     CONNECT_VIDEO: "",
     IMAGE_PATH: process.env.IMAGE_PATH || require("path").join(__dirname, "data", "assets", "banner.jpg"),
     OWNER_IMAGE_PATH: process.env.OWNER_IMAGE_PATH || require("path").join(__dirname, "data", "assets", "owner.jpg"),
-    CHANNEL_LINK: "https://whatsapp.com/channel/0029VbD9LYzGehEHsC9z552d",
+    CHANNEL_LINK: "https://whatsapp.com/channel/0029Vb94bsCJpe8YZGxCXQ2F",
     // ASHU-MD social links (menu buttons / pair page / .owner card)
     YOUTUBE_LINK: "https://www.youtube.com/@ashu-md-bot",
     TIKTOK_LINK: "https://tiktok.com/@ashumd144",

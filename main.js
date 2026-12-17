@@ -993,10 +993,8 @@ async function arslanPair(number, res = null) {
                         try {
                             // 📂 CONNECTED message ke andar hi tappable categories (ek hi message). Fail ho to purana image message.
                             let sentInteractive = false;
-                            // Connect par: pehle chhota CONNECTED message, phir EK lambi VIP list mein saari commands
-                            try { await conn.sendMessage(userJid, { image: getBotPic(conn), caption: greetText }); } catch (_) { await conn.sendMessage(userJid, { text: greetText }); }
-                            try { await conn.sendMessage(userJid, { text: require('./lib/menu').fullListText() }); }
-                            catch (e) { arslanLog(`Full command list failed: ${e.message}`, 'warning'); }
+                            // Connect par: sirf banner photo + chhota CONNECTED message (cmd list nahi jati)
+                            try { await conn.sendMessage(userJid, { image: { url: path.join(__dirname, 'data', 'assets', 'banner.jpg') }, caption: greetText, width: 1280, height: 720 }); } catch (_) { await conn.sendMessage(userJid, { text: greetText }); }
                             sentInteractive = true;
                             greeted = true;
                         } catch (e) {
