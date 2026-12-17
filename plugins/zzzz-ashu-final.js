@@ -342,7 +342,7 @@ cmd({
     use: '.ashufix',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    await ctx.reply('✅ Ashu fix v8 live hai — .jid channel link se newsletter JID, .clear naya wala. Baqi .menu, .del, .block, .unblock, .img, .chat v7 walay.');
+    await ctx.reply('✅ Ashu fix v9 live hai — naya menu banner, naya channel View Channel, connect DM mein sirf banner (cmd list nahi).');
 });
 
 
