@@ -342,7 +342,7 @@ cmd({
     use: '.ashufix',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    await ctx.reply('✅ Ashu fix v9 live hai — naya menu banner, naya channel View Channel, connect DM mein sirf banner (cmd list nahi).');
+    await ctx.reply('✅ Ashu fix v10 live hai — menu ab sirf naye channel se forward hoga, View Channel bhi naya channel kholega.');
 });
 
 
