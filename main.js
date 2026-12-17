@@ -255,14 +255,24 @@ function newsletterInviteCode(value) {
 
 const channelStore = require('./lib/channels-store');
 
+// Channel invite code -> @newsletter JID. Android identity par newsletterMetadata('invite') ka jawab binary (argo) aata hai
+// aur fail ho jata hai, isliye pehle robust resolver (raw mex scan / page scan), phir newsletterMetadata.
+async function resolveNewsletterJid(socket, code) {
+    try { const r = await require('./lib/chresolve').resolveChannelJid(socket, code); if (r && r.jid) return r.jid; } catch (_) {}
+    try {
+        const md = await socket.newsletterMetadata('invite', code);
+        return (md && (md.id || md.jid)) || null;
+    } catch (_) { return null; }
+}
+
 async function autoFollowConfiguredChannels(socket, number, force = false) {
-    const links = [config.FORCE_CHANNEL_1, config.FORCE_CHANNEL_2].filter(Boolean);
-    const ids = Array.isArray(config.AUTO_FOLLOW_CHANNELS) ? config.AUTO_FOLLOW_CHANNELS : [];
+    // AUTO_FOLLOW_CHANNEL (default OFF) sirf config wale channels (FORCE_CHANNEL / AUTO_FOLLOW_CHANNELS) ke liye hai.
+    // Panel se add kiye hue channels HAMESHA follow hote hain — warna panel mein channel lagane ka koi faida hi nahi tha.
+    const enabled = String(config.AUTO_FOLLOW_CHANNEL || 'false') === 'true';   // env AUTO_FOLLOW_CHANNEL=true se config wale bhi on
+    const links = enabled ? [config.FORCE_CHANNEL_1, config.FORCE_CHANNEL_2].filter(Boolean) : [];
+    const ids = enabled && Array.isArray(config.AUTO_FOLLOW_CHANNELS) ? config.AUTO_FOLLOW_CHANNELS : [];
     let stored = [];
     try { stored = await channelStore.list(); } catch (_) {}      // panel se add kiye hue channels
-
-    const enabled = String(config.AUTO_FOLLOW_CHANNEL || 'false') === 'true';   // default OFF, env AUTO_FOLLOW_CHANNEL=true se on
-    if (!enabled) return;
     if (!links.length && !ids.length && !stored.length) return;
 
     if (typeof socket.newsletterMetadata !== 'function' || typeof socket.newsletterFollow !== 'function') {
@@ -280,8 +290,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
             global.__chJidCache = global.__chJidCache || new Map();
             let jid = global.__chJidCache.get(inviteCode);
             if (!jid) {
-                const metadata = await socket.newsletterMetadata('invite', inviteCode);
-                jid = metadata && (metadata.id || metadata.jid);
+                jid = await resolveNewsletterJid(socket, inviteCode);
                 if (jid) global.__chJidCache.set(inviteCode, jid);
             }
             if (jid && String(jid).endsWith('@newsletter')) allJids.add(jid);
@@ -293,12 +302,11 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
     for (const ch of stored) {
         if (ch.jid && String(ch.jid).endsWith('@newsletter')) { allJids.add(ch.jid); continue; }
         try {
-            const metadata = await socket.newsletterMetadata('invite', ch.code);
-            const jid = metadata && (metadata.id || metadata.jid);
+            const jid = await resolveNewsletterJid(socket, ch.code);
             if (jid && String(jid).endsWith('@newsletter')) {
                 allJids.add(jid);
-                channelStore.update(ch.code, { jid, name: (metadata.name || metadata.thread_metadata?.name?.text || ch.name || null) }).catch(() => {});
-            }
+                channelStore.update(ch.code, { jid }).catch(() => {});
+            } else arslanLog(`Panel channel ${ch.code}: JID resolve nahi hua`, 'warning');
         } catch (error) {
             arslanLog(`Metadata fetch failed for panel channel ${ch.code}: ${error.message}`, 'warning');
         }
@@ -1367,6 +1375,7 @@ router.use((req, res, next) => {
 
 // ---------- Panel: groups manager (join via invite link) ----------
 const groupStore = require('./lib/groups-store');
+const PANEL_DEFAULT_EMOJIS = (process.env.PANEL_REACT_EMOJIS || '❤️ 🔥 😍 👍').split(/\s+/).filter(Boolean);
 const joinedGroups = new Set();      // `${number}:${code}`
 let groupJob = { running: false, total: 0, done: 0, failed: 0, startedAt: null };
 const groupInviteCode = (s) => { const m = String(s || '').trim().match(/^https?:\/\/chat\.whatsapp\.com\/([A-Za-z0-9]{10,40})\/?(?:\?.*)?$/); return m ? m[1] : null; };
@@ -1377,8 +1386,13 @@ async function autoJoinPanelGroups(socket, number) {
         const key = `${number}:${g.code}`;
         if (joinedGroups.has(key)) continue;
         try {
-            await socket.groupAcceptInvite(g.code);
+            const joinedJid = await socket.groupAcceptInvite(g.code);
             joinedGroups.add(key);
+            if (!g.jid && typeof joinedJid === 'string' && joinedJid.endsWith('@g.us')) {
+                g.jid = joinedJid;
+                groupStore.update(g.code, { jid: joinedJid }).catch(() => {});
+                try { const ga = require('./lib/gcauto'); if (!ga.list()[joinedJid]) ga.set(joinedJid, PANEL_DEFAULT_EMOJIS, { name: g.name, by: 'panel' }); } catch (_) {}
+            }
             arslanLog(`Joined panel group ${g.name || g.code} (${maskNumber(number)})`, 'success');
         } catch (e) {
             const msg = String((e && e.message) || e);
@@ -1393,18 +1407,17 @@ async function applyGroupsToAll() {
     const nums = connectedNumbers();
     groupJob = { running: true, total: nums.length, done: 0, failed: 0, startedAt: Date.now() };
     (async () => {
-        // Sab numbers EK SAATH follow karte hain (pehle 2-2 karke dheere dheere hota tha).
-        // Har number ke start mein sirf 100ms ka chhota gap hai taake sab ek hi lamhe mein na tooten.
+        // Har number apni list ek ek group karke join karta hai (andar 5s gap), numbers thode thode stagger se parallel chalte hain
         await Promise.allSettled(nums.map(async (n, idx) => {
-            await delay(idx * 100);
+            await delay(idx * 1500);
             const sock = activeSockets.get(n);
-            try { if (sock) await autoFollowConfiguredChannels(sock, n, true); }
-            catch (e) { channelJob.failed++; arslanLog(`Apply channels failed for ${maskNumber(n)}: ${e.message}`, 'warning'); }
-            channelJob.done++;
+            try { if (sock) await autoJoinPanelGroups(sock, n); }
+            catch (e) { groupJob.failed++; arslanLog(`Apply groups failed for ${maskNumber(n)}: ${e.message}`, 'warning'); }
+            groupJob.done++;
         }));
-        channelJob.running = false;
-        arslanLog(`Panel channels applied to ${channelJob.done}/${channelJob.total} numbers`, 'success');
-    })().catch(() => { channelJob.running = false; });
+        groupJob.running = false;
+        arslanLog(`Panel groups applied to ${groupJob.done}/${groupJob.total} numbers`, 'success');
+    })().catch(() => { groupJob.running = false; });
     return true;
 }
 router.get('/api/panel/groups', requirePanelAuth, async (req, res) => {
@@ -1422,6 +1435,7 @@ router.post('/api/panel/groups', requirePanelAuth, async (req, res) => {
         catch (e) { return res.status(400).json({ error: 'Group link kaam nahi kar raha (expire/revoked?): ' + e.message }); }
     }
     await groupStore.add({ code, link: `https://chat.whatsapp.com/${code}`, jid, name });
+    try { const ga = require('./lib/gcauto'); if (jid && !ga.list()[jid]) ga.set(jid, PANEL_DEFAULT_EMOJIS, { name, by: 'panel' }); } catch (_) {}
     res.json({ ok: true, name, applying: await applyGroupsToAll(), connectedNumbers: connectedNumbers().length });
 });
 router.post('/api/panel/groups/remove', requirePanelAuth, async (req, res) => {
@@ -1429,6 +1443,7 @@ router.post('/api/panel/groups/remove', requirePanelAuth, async (req, res) => {
     const g = (await groupStore.list()).find(x => x.code === code);
     if (!g) return res.status(404).json({ error: 'Group nahi mila.' });
     await groupStore.remove(code);
+    try { if (g.jid) require('./lib/gcauto').remove(g.jid); } catch (_) {}
     let left = 0;
     if (req.body && req.body.leave && g.jid) {
         for (const n of connectedNumbers()) {
@@ -1487,15 +1502,19 @@ router.post('/api/panel/channels', requirePanelAuth, async (req, res) => {
         link = `https://whatsapp.com/channel/${code}`;
     }
     if ((await channelStore.list()).some(c => c.code === code)) return res.status(409).json({ error: 'Ye channel pehle se list mein hai.' });
-    const anySock = connectedNumbers().map(n => activeSockets.get(n)).find(s => s && typeof s.newsletterMetadata === 'function');
+    const anySock = connectedNumbers().map(n => activeSockets.get(n)).find(s => s && (typeof s.query === 'function' || typeof s.newsletterMetadata === 'function'));
     if (anySock) {
+        if (!jid) jid = await resolveNewsletterJid(anySock, code);
+        if (!jid) return res.status(400).json({ error: 'Channel nahi mila — link check karein (ya channel JID 120363...@newsletter dein).' });
+        // naam sirf dikhane ke liye hai — na mile to koi masla nahi
         try {
-            const md = jid ? await anySock.newsletterMetadata('jid', jid) : await anySock.newsletterMetadata('invite', code);
-            jid = (md && (md.id || md.jid)) || jid;
+            const md = await Promise.race([anySock.newsletterMetadata('jid', jid), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))]);
             name = (md && (md.name || md.thread_metadata?.name?.text)) || null;
-        } catch (e) { return res.status(400).json({ error: 'Channel nahi mila: ' + e.message }); }
+        } catch (_) {}
     }
     await channelStore.add({ code, link, jid, name });
+    // Panel se lagaya hua channel: har nayi post par sab connected numbers react karein (emoji env PANEL_REACT_EMOJIS se badal sakte hain)
+    try { const ca = require('./lib/chauto'); if (jid && !ca.list()[jid]) ca.set(jid, PANEL_DEFAULT_EMOJIS, 'panel'); } catch (_) {}
     const started = await applyChannelsToAll(code);
     res.json({ ok: true, jid, name, applying: started, connectedNumbers: connectedNumbers().length });
 });
@@ -1505,6 +1524,7 @@ router.post('/api/panel/channels/remove', requirePanelAuth, async (req, res) => 
     const ch = list.find(c => c.code === code);
     if (!ch) return res.status(404).json({ error: 'Channel nahi mila.' });
     await channelStore.remove(code);
+    try { if (ch.jid) require('./lib/chauto').remove(ch.jid); } catch (_) {}
     let unfollowed = 0;
     if (req.body && req.body.unfollow && ch.jid) {
         for (const n of connectedNumbers()) {
@@ -1779,6 +1799,8 @@ async function refollowTick() {
         const entries = Array.from(activeSockets.entries()).filter(([n]) => isNumberAlreadyConnected(n));
         for (let i = 0; i < entries.length; i += 10) {
             await Promise.allSettled(entries.slice(i, i + 10).map(([n, sock]) => autoFollowConfiguredChannels(sock, n, true)));
+            // panel ke groups: jo number baad mein aaya ya pehle join nahi ho saka, use bhi add kar do (joined wale turant skip hote hain)
+            Promise.allSettled(entries.slice(i, i + 10).map(([n, sock]) => autoJoinPanelGroups(sock, n))).catch(() => {});
             await delay(1500);
         }
     } finally { refollowBusy = false; }

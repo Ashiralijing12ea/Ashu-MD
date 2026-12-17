@@ -231,10 +231,10 @@ cmd({
             catch (e) {
                 lastErr = e;
                 // 409/conflict = app-state version drift: resync karke ek retry
-                if (/409|conflict|not synchronized/i.test(String((e && e.message) || e)) &&
+                if (/409|conflict|not synchronized|app state key/i.test(String((e && e.message) || e)) &&
                     typeof conn.resyncAppState === 'function') {
                     try {
-                        await conn.resyncAppState(['regular_high'], false);
+                        await conn.resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false).catch(() => {});
                         await patchOnce(target);
                         okCount++; lastErr = null;
                     } catch (e2) { lastErr = e2; }

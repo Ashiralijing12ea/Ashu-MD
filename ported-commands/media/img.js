@@ -160,7 +160,7 @@ function rankTiered(items, query) {
 // host se na hon (Wikimedia tez parallel downloads par 429 deta hai).
 function interleave(items) {
   if (items.length < 3) return items;
-  const order = ['B', 'W', 'O', 'P', 'G', 'D'];
+  const order = ['B', 'N', 'Y', 'W', 'O', 'P', 'G', 'D'];
   const buckets = new Map(order.map(k => [k, []]));
   for (const it of items.slice(1)) (buckets.get(it.src) || buckets.set(it.src, []).get(it.src)).push(it);
   const out = [items[0]];
@@ -301,6 +301,84 @@ async function fromOpenverse(q) {
     .map(x => ({ url: x.url, title: x.title || '', src: 'O' }));
 }
 
+
+// ---- Extra sources (v9): Pinterest, Yahoo Images, key-less public APIs ----
+// Ye sab Railway (datacenter IP) par bhi aksar chalte hain jab Bing block ho. Har ek apni jagah fail ho sakta hai —
+// sab parallel hain, ek bhi chal jaye to kaafi hai. Download ke waqt magic-byte check har URL par hota hai.
+async function fromPinterest(q) {
+  const data = JSON.stringify({ options: { query: q, scope: 'pins', page_size: 30 }, context: {} });
+  const r = await axios.get('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+    params: { source_url: '/search/pins/?q=' + encodeURIComponent(q), data },
+    timeout: SOURCE_TIMEOUT, responseType: 'text',
+    headers: { ...HEADERS, Accept: 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest', 'X-Pinterest-AppState': 'active' }
+  });
+  const d = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+  const res = (d && d.resource_response && d.resource_response.data && d.resource_response.data.results) || [];
+  return res.map(x => {
+    const im = x && x.images;
+    const url = im && ((im.orig && im.orig.url) || (im['736x'] && im['736x'].url) || (im['474x'] && im['474x'].url));
+    return { url, title: String(x.grid_title || x.title || x.description || '').trim(), src: 'N' };
+  }).filter(x => x.url);
+}
+
+async function fromYahoo(q) {
+  const r = await axios.get('https://images.search.yahoo.com/search/images', {
+    params: { p: q, ei: 'UTF-8' }, timeout: SOURCE_TIMEOUT, headers: HEADERS, responseType: 'text'
+  });
+  return parseYahooHtml(String(r.data || ''));
+}
+function parseYahooHtml(html) {
+  const out = [];
+  const re = /<li[^>]+class="[^"]*\bises-?\b[^"]*"[^>]*data='(\{.+?\})'/g;
+  const re2 = /data='(\{[^']*"iurl"[^']*\})'/g;
+  for (const rx of [re, re2]) {
+    let m;
+    while ((m = rx.exec(html)) && out.length < 60) {
+      try {
+        const j = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+        const url = j.iurl || j.ourl;
+        if (url) out.push({ url, title: String(j.alt || j.title || '').replace(/<[^>]+>/g, '').trim(), src: 'Y' });
+      } catch (_) {}
+    }
+    if (out.length) break;
+  }
+  if (!out.length) {
+    // data-attr na mile to seedha mm.bing.net thumbnails (alt ke saath)
+    const re3 = /<img[^>]+(?:data-src|src)="(https:\/\/tse\d?\.mm\.bing\.net\/th[^"]+)"[^>]*?(?:alt="([^"]*)")?/g;
+    let m;
+    while ((m = re3.exec(html)) && out.length < 40) out.push({ url: m[1].replace(/&amp;/g, '&'), title: (m[2] || '').trim(), src: 'Y' });
+  }
+  return out;
+}
+
+// JSON ke andar jahan bhi image URL ho nikaal lo (alag alag APIs ka shape alag hota hai)
+function harvestImageUrls(node, out = [], depth = 0) {
+  if (!node || depth > 6 || out.length > 80) return out;
+  if (typeof node === 'string') {
+    if (/^https?:\/\/\S+\.(jpe?g|png|webp)(\?\S*)?$/i.test(node) || /^https?:\/\/(i\.pinimg\.com|tse\d?\.mm\.bing\.net)\//i.test(node)) out.push(node);
+    return out;
+  }
+  if (Array.isArray(node)) { for (const x of node) harvestImageUrls(x, out, depth + 1); return out; }
+  if (typeof node === 'object') for (const k of Object.keys(node)) harvestImageUrls(node[k], out, depth + 1);
+  return out;
+}
+async function fromApis(q) {
+  const e = encodeURIComponent(q);
+  const urls = [
+    `https://api.siputzx.my.id/api/s/pinterest?query=${e}&type=image`,
+    `https://api.siputzx.my.id/api/s/bimg?query=${e}`,
+    ...String(process.env.IMG_API_URLS || '').split(',').map(x => x.trim()).filter(Boolean).map(x => x.replace('{q}', e))
+  ];
+  const settled = await Promise.allSettled(urls.map(u => axios.get(u, { timeout: SOURCE_TIMEOUT, headers: HEADERS })));
+  const out = [];
+  for (const s of settled) {
+    if (s.status !== 'fulfilled') continue;
+    const d = typeof s.value.data === 'string' ? (() => { try { return JSON.parse(s.value.data); } catch (_) { return null; } })() : s.value.data;
+    for (const url of harvestImageUrls(d)) out.push({ url, title: '', src: 'A' });
+  }
+  return out;
+}
+
 // Deadline collector: saare sources parallel; achay candidates kaafi hon
 // to sust source ka intezaar nahi, kuch na ho to deadline tak mauqa.
 async function runWave(defs, query, diag, label) {
@@ -345,6 +423,8 @@ async function findImages(query, opts = {}) {
     ['P', 'wikipedia', () => fromWikipedia(q)],
     ['O', 'openverse', () => fromOpenverse(q)],
     ['G', 'google', () => fromGoogle(q)],
+    ['N', 'pinterest', () => fromPinterest(q)],
+    ['Y', 'yahoo', () => fromYahoo(q)],
   ].filter(([code]) => !off.has(code));
   let raw = await runWave(defs, q, diag, '');
   let items = rankTiered(raw, q);
@@ -357,13 +437,20 @@ async function findImages(query, opts = {}) {
       ['W', 'commons', () => fromCommons(q, false)],
       ['D', 'duckduckgo', () => fromDuckDuckGo(q)],
       ['O', 'openverse', () => fromOpenverse(q)],
+      ['N', 'pinterest', () => fromPinterest(q)],
+      ['Y', 'yahoo', () => fromYahoo(q)],
+      ['A', 'apis', () => fromApis(q)],
     ].filter(([code]) => !off.has(code));
     raw = await runWave(defs2, q, diag2, ' (plain)');
     items = rankTiered(raw, q);
+    if (!items.length) {
+      // Aakhri sahara: search engines (Pinterest/Yahoo/API) ne khud search ke hisab se rank kiya hai, title na ho to bhi do
+      items = dedupe(raw, q).filter(it => ['N', 'Y', 'A'].includes(it.src)).map(it => ({ ...it, _tier: 2, _score: 0 }));
+    }
     console.log(`[IMG] "${q}" wave2(plain) raw=${raw.length} kept=${items.length}`);
     for (const k of Object.keys(diag2)) if (!(k in diag) || diag[k] === '0' || String(diag[k]).startsWith('x')) diag[k] = diag2[k];
   }
-  const code = ['B', 'W', 'P', 'O', 'D', 'G'].filter(k => k in diag).map(k => k + diag[k]).join(' ');
+  const code = ['B', 'W', 'P', 'O', 'D', 'G', 'N', 'Y', 'A'].filter(k => k in diag).map(k => k + diag[k]).join(' ');
   return { items: items.slice(0, MAX_CANDIDATES), diag: code, rawCount: raw.length };
 }
 
