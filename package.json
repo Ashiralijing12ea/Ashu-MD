@@ -1,7 +1,7 @@
 {
   "name": "ashumd-md-bot",
-  "version": "8.0.17",
-  "description": "ASHU-MD v8 \u2014 Kashmir menu, mass channel react, pairing fixes, view-once / status-save fixes",
+  "version": "8.0.18",
+  "description": "ASHU-MD v8 — Kashmir menu, mass channel react, pairing fixes, view-once / status-save fixes",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
