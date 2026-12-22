@@ -22,7 +22,7 @@ assert.strictEqual(selectSocketIdentity({ registered: true, me: { id: '1@s.whats
 // 2) Patch groups
 const patch = require(path.join(root, 'scripts', 'patch-baileys'));
 const ids = patch.GROUPS.map(g => g.id);
-for (const id of ['ack-me', 'linkcode-guard', 'companion-refresh', 'pair-nonce', 'pair-await-hello', 'mex-argo']) {
+for (const id of ['ack-me', 'linkcode-guard', 'companion-refresh', 'pair-nonce', 'pair-await-hello', 'pair-hello-android', 'mex-argo']) {
     assert.ok(ids.includes(id), `patch group missing: ${id}`);
 }
 
@@ -40,6 +40,9 @@ if (fs.existsSync(path.join(baileysRoot, 'package.json'))) {
     assert.deepStrictEqual(second.applied, [], 'patch idempotent hona chahiye (doosri dafa kuch naya na lage)');
     const socketJs = fs.readFileSync(path.join(baileysRoot, 'lib', 'Socket', 'socket.js'), 'utf8');
     assert.ok(socketJs.includes('ashu-patch:pair-await-hello') || socketJs.includes('sendCompanionHello'), 'companion_hello await nahi mila (patch ya native 7.3)');
+    const helloJs = fs.readFileSync(path.join(baileysRoot, 'lib', 'Utils', 'companion-reg-client-utils.js'), 'utf8');
+    assert.ok(helloJs.includes('ashu-patch:pair-hello-android'), 'pair-hello-android marker nahi mila');
+    assert.ok(helloJs.includes('(Android)`'), 'canonical Chrome (Android) display nahi mila');
     const mexJs = fs.readFileSync(path.join(baileysRoot, 'lib', 'Socket', 'mex.js'), 'utf8');
     assert.ok(mexJs.includes('ashu-patch:mex-argo'), 'mex-argo marker nahi mila');
     console.log('installed Baileys par patches OK + idempotent');

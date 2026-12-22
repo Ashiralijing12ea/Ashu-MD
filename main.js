@@ -1012,7 +1012,7 @@ async function arslanPair(number, res = null) {
                     const friendly = /internal server error|internal-server-error|rate-overlimit|too many|429|500/i.test(raw)
                         ? 'WhatsApp ne is waqt code rok diya hai (bar bar koshish ki wajah se). 10 minute ruk kar sirf EK dafa code mangein, bar bar button na dabayein.'
                         : /bad-request|400/i.test(raw)
-                            ? 'WhatsApp ne is number ke liye code mana kar diya. Number country code ke saath sahi likhein aur thori der baad dobara try karein.'
+                            ? 'WhatsApp ne is number ke liye code mana kar diya. Pehle WhatsApp > Linked Devices mein purani/failed devices hata dein (limit 4 hoti hai), number country code ke saath sahi likhein, phir thori der baad sirf EK dafa dobara try karein.'
                             : raw;
                     error.friendly = friendly;
                     if (!res.__noRetry) res.status(500).send({ error: friendly, message: friendly });

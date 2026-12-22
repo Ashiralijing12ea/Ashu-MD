@@ -1,12 +1,14 @@
 // scripts/patch-baileys.js — Baileys pairing fixes (Ashu-MD).
-// v6: Baileys official 7.3.0 par upgrade. Us mein companion_hello await,
-// null-byte nonce, companion_reg_refresh, ack-me aur Android companion
-// platform (id 9, display 'Android (Chrome)') sab native hain — is liye
-// purane pair-spoof-id / pair-display / pair-ua-device patches HATA diye:
-// woh hello ko registration (ANDROID_PHONE) se mismatch karte thay aur
-// phone code daalne par "Couldn't link device" deta tha, halanke code
-// ban jata tha. Identity tuple ['Chrome','Android',''] aur Android
-// registration bilkul nahi badli — view-once waisa hi chalega.
+// v11: stock 7.3 Android hello id 9 + display 'Android (Chrome)' bhejta
+// hai aur WhatsApp usay 400 bad-request se mana kar deta hai (upstream
+// issue #3210, 2026-12-19: Browsers.android par bad-request, macOS Chrome
+// par code mil gaya, same account/server). WhatsApp canonical display
+// 'Browser (OS)' mangta hai, is liye sirf hello ke do field theek kiye:
+// id 1 (CHROME) + display 'Chrome (Android)'. Registration bilkul nahi
+// badli: tuple ['Chrome','Android',''], DeviceProps ANDROID_PHONE, UA
+// platform ANDROID — view-once waisa hi chalega. (v5 mein yahi hello
+// shape tha lekin socket-lifecycle bugs code maar dete thay; woh v6-v10
+// mein fix ho chuke hain.)
 // Baqi groups native-detect karte hain (7.3 par 'already'), aur agar kabhi
 // rc14 par wapas jana pare to wahan asal fix laga dete hain. Idempotent hai.
 // Har group alag/atomic hai — ek anchor na mile to baqi lagte hain, build
@@ -17,9 +19,10 @@
 //   B) pair-nonce     — requestPairingCode link_code_pairing_nonce mein ASCII
 //      '0' (0x30) bhejta hai; server ko null byte (0x00) chahiye (#2872).
 //      Band: BAILEYS_NONCE_PATCH=0
-//   C/E/F) pair-spoof-id / pair-display / pair-ua-device — v6 mein HATA diye
-//      (upar dekho). Official 7.3 Android companion ke liye id 9 + display
-//      'Android (Chrome)' + UA device 'Desktop' bhejta hai; hum bhi wahi.
+//   I) pair-hello-android — sirf companion_hello ke platform field
+//      canonical karo (id 1, display 'Chrome (Android)'); registration /
+//      identity / UA device stock Android hi rehte hain.
+//      Band: BAILEYS_PAIR_HELLO_ANDROID=0
 //   G) pair-await-hello — rc14 requestPairingCode companion_hello fire-and-
 //      forget bhejta hai: server mana kar de (bad-request / rate-overlimit)
 //      tab bhi code mil jata hai jo kabhi pair nahi hota. Upstream (7.2.x)
@@ -137,6 +140,20 @@ const GROUPS = [
         ],
         doneIf: s => /ashu-patch:pair-await-hello/.test(s) || s.includes('sendCompanionHello'),
         skip: () => process.env.BAILEYS_PAIR_AWAIT_HELLO === '0'
+    },
+    {
+        id: 'pair-hello-android', file: 'lib/Utils/companion-reg-client-utils.js',
+        // I) Stock Android branch id 9 (OTHER_WEB_CLIENT) + display
+        // 'Android (Chrome)' bhejta hai — WhatsApp 400 bad-request deta
+        // hai (#3210). Canonical 'Browser (OS)' shape do: id 1 + display
+        // 'Chrome (Android)'. Sirf hello field hain; registration
+        // ANDROID_PHONE hi rehti hai, view-once par koi asar nahi.
+        edits: [[
+            "        return { id: getCompanionPlatformId(browser), display: `${browserName} (${os})` };",
+            "        return { id: (BROWSER_TO_COMPANION_WEB_CLIENT[os] || 1).toString(), display: `${BROWSER_TO_COMPANION_WEB_CLIENT[os] ? os : 'Chrome'} (Android)` }; /* ashu-patch:pair-hello-android */"
+        ]],
+        doneIf: s => /ashu-patch:pair-hello-android/.test(s),
+        skip: () => process.env.BAILEYS_PAIR_HELLO_ANDROID === '0'
     },
     {
         id: 'mex-argo', file: 'lib/Socket/mex.js',
