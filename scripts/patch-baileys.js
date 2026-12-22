@@ -1,6 +1,14 @@
-// scripts/patch-baileys.js — Baileys 7.0.0-rc14 pairing fixes (Ashu-MD).
-// WhatsApp ka linking flow badla aur rc14 us se match nahi karta; ye script
-// installed rc14 files mein upstream PRs ke fix laga deti hai. Idempotent hai.
+// scripts/patch-baileys.js — Baileys pairing fixes (Ashu-MD).
+// v6: Baileys official 7.3.0 par upgrade. Us mein companion_hello await,
+// null-byte nonce, companion_reg_refresh, ack-me aur Android companion
+// platform (id 9, display 'Android (Chrome)') sab native hain — is liye
+// purane pair-spoof-id / pair-display / pair-ua-device patches HATA diye:
+// woh hello ko registration (ANDROID_PHONE) se mismatch karte thay aur
+// phone code daalne par "Couldn't link device" deta tha, halanke code
+// ban jata tha. Identity tuple ['Chrome','Android',''] aur Android
+// registration bilkul nahi badli — view-once waisa hi chalega.
+// Baqi groups native-detect karte hain (7.3 par 'already'), aur agar kabhi
+// rc14 par wapas jana pare to wahan asal fix laga dete hain. Idempotent hai.
 // Har group alag/atomic hai — ek anchor na mile to baqi lagte hain, build
 // crash nahi hota (PATCH_STRICT=1 se crash karwa sakte ho).
 //
@@ -9,14 +17,9 @@
 //   B) pair-nonce     — requestPairingCode link_code_pairing_nonce mein ASCII
 //      '0' (0x30) bhejta hai; server ko null byte (0x00) chahiye (#2872).
 //      Band: BAILEYS_NONCE_PATCH=0
-//   C) pair-spoof-id  — Android identity par companion platform id 9 server
-//      reject karta hai, id 1 accept karta hai; sirf pairing hello ka id
-//      badalta hai, registration Android (ANDROID_PHONE) hi rehti hai taake
-//      view-once aaye. Band: BAILEYS_PAIR_SPOOF_ID=0
-//   E) pair-display   — Android pairing display 'Chrome (Android)' (stock
-//      'Android (Chrome)' server reject karta hai). Band: BAILEYS_PAIR_DISPLAY=0
-//   F) pair-ua-device — Android UA device 'Android' (stock hamesha 'Desktop').
-//      Band: BAILEYS_UA_DEVICE=0
+//   C/E/F) pair-spoof-id / pair-display / pair-ua-device — v6 mein HATA diye
+//      (upar dekho). Official 7.3 Android companion ke liye id 9 + display
+//      'Android (Chrome)' + UA device 'Desktop' bhejta hai; hum bhi wahi.
 //   G) pair-await-hello — rc14 requestPairingCode companion_hello fire-and-
 //      forget bhejta hai: server mana kar de (bad-request / rate-overlimit)
 //      tab bhi code mil jata hai jo kabhi pair nahi hota. Upstream (7.2.x)
@@ -72,7 +75,7 @@ const GROUPS = [
             "const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');",
             "const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');\n                if (!linkCodeCompanionReg || !getBinaryNodeChildBuffer(linkCodeCompanionReg, 'primary_identity_pub')) { break; }"
         ]],
-        doneIf: s => s.includes("'primary_identity_pub')) { break; }")
+        doneIf: s => s.includes("'primary_identity_pub')) { break; }") || s.includes("attrs.stage !== 'primary_hello'")
     },
     {
         id: 'companion-refresh', file: 'lib/Socket/socket.js',
@@ -117,36 +120,6 @@ const GROUPS = [
         skip: () => process.env.BAILEYS_NONCE_PATCH === '0'
     },
     {
-        id: 'pair-spoof-id', file: 'lib/Utils/companion-reg-client-utils.js',
-        // Android pairing code: companion platform id 9 -> 1 (sirf Android tuple par).
-        edits: [[
-            "export const getCompanionPlatformId = (browser) => {\n    return getCompanionWebClientType(browser).toString();\n};",
-            "export const getCompanionPlatformId = (browser) => {\n    const id = getCompanionWebClientType(browser).toString();\n    if (browser && browser[1] === 'Android' && id === '9') { return '1'; } /* ashu-patch:pair-spoof-id */\n    return id;\n};"
-        ]],
-        doneIf: s => /ashu-patch:pair-spoof-id/.test(s),
-        skip: () => process.env.BAILEYS_PAIR_SPOOF_ID === '0'
-    },
-    {
-        id: 'pair-display', file: 'lib/Socket/socket.js',
-        // Android pairing display 'Chrome (Android)'; non-Android par kuch nahi badalta.
-        edits: [[
-            /content: `\$\{browser\[1\]\} \(\$\{browser\[0\]\}\)`/,
-            "content: browser[1].toLocaleLowerCase().includes('android') ? `${browser[0]} (${browser[1]})` : `${browser[1]} (${browser[0]})` /* ashu-patch:pair-display */"
-        ]],
-        doneIf: s => /ashu-patch:pair-display/.test(s),
-        skip: () => process.env.BAILEYS_PAIR_DISPLAY === '0'
-    },
-    {
-        id: 'pair-ua-device', file: 'lib/Utils/validate-connection.js',
-        // Android UA device 'Android'; non-Android par 'Desktop' hi rehta hai.
-        edits: [[
-            "        device: 'Desktop',",
-            "        device: config.browser[1].toLocaleLowerCase().includes('android') ? 'Android' : 'Desktop', /* ashu-patch:pair-ua-device */"
-        ]],
-        doneIf: s => /ashu-patch:pair-ua-device/.test(s),
-        skip: () => process.env.BAILEYS_UA_DEVICE === '0'
-    },
-    {
         id: 'pair-await-hello', file: 'lib/Socket/socket.js',
         // G) companion_hello ka jawab await karo (query), sendNode nahi.
         // Server mana kare to query throw karta hai; creds.me/pairingCode
@@ -162,7 +135,7 @@ const GROUPS = [
                 "        }, 20000);\n        } catch (err) {\n            authState.creds.me = undefined;\n            authState.creds.pairingCode = undefined;\n            ev.emit('creds.update', authState.creds);\n            throw err;\n        }\n        return authState.creds.pairingCode;"
             ]
         ],
-        doneIf: s => /ashu-patch:pair-await-hello/.test(s),
+        doneIf: s => /ashu-patch:pair-await-hello/.test(s) || s.includes('sendCompanionHello'),
         skip: () => process.env.BAILEYS_PAIR_AWAIT_HELLO === '0'
     },
     {

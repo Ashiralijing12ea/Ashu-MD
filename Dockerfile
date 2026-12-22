@@ -18,7 +18,7 @@ WORKDIR /app
 COPY . .
 RUN npm install --omit=dev --no-audit --no-fund --legacy-peer-deps || npm install --omit=dev --no-audit --no-fund --legacy-peer-deps
 
-# Baileys rc14 pairing fixes (har start par bhi dobara check hote hain)
+# Baileys 7.3.0 pairing fixes (har start par bhi dobara check hote hain)
 # STRICT: patch na lage to build yahin fail ho — kharab pairing wali
 # deployment live jaane se behtar hai purani deployment chalti rahe.
 RUN PATCH_STRICT=1 node scripts/patch-baileys.js

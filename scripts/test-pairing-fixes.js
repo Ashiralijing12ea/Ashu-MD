@@ -22,8 +22,12 @@ assert.strictEqual(selectSocketIdentity({ registered: true, me: { id: '1@s.whats
 // 2) Patch groups
 const patch = require(path.join(root, 'scripts', 'patch-baileys'));
 const ids = patch.GROUPS.map(g => g.id);
-for (const id of ['ack-me', 'linkcode-guard', 'companion-refresh', 'pair-nonce', 'pair-spoof-id', 'pair-display', 'pair-ua-device', 'pair-await-hello', 'mex-argo']) {
+for (const id of ['ack-me', 'linkcode-guard', 'companion-refresh', 'pair-nonce', 'pair-await-hello', 'mex-argo']) {
     assert.ok(ids.includes(id), `patch group missing: ${id}`);
+}
+
+for (const id of ['pair-spoof-id', 'pair-display', 'pair-ua-device']) {
+    assert.ok(!ids.includes(id), `deviant patch group wapas aa gaya: ${id} (v6 mein hataya tha)`);
 }
 
 // 3) Installed Baileys par asal patch + idempotency (agar installed hai)
@@ -35,7 +39,7 @@ if (fs.existsSync(path.join(baileysRoot, 'package.json'))) {
     assert.deepStrictEqual(second.failed, [], `doosri dafa patch fail hue: ${second.failed.join(', ')}`);
     assert.deepStrictEqual(second.applied, [], 'patch idempotent hona chahiye (doosri dafa kuch naya na lage)');
     const socketJs = fs.readFileSync(path.join(baileysRoot, 'lib', 'Socket', 'socket.js'), 'utf8');
-    assert.ok(socketJs.includes('ashu-patch:pair-await-hello'), 'pair-await-hello marker nahi mila');
+    assert.ok(socketJs.includes('ashu-patch:pair-await-hello') || socketJs.includes('sendCompanionHello'), 'companion_hello await nahi mila (patch ya native 7.3)');
     const mexJs = fs.readFileSync(path.join(baileysRoot, 'lib', 'Socket', 'mex.js'), 'utf8');
     assert.ok(mexJs.includes('ashu-patch:mex-argo'), 'mex-argo marker nahi mila');
     console.log('installed Baileys par patches OK + idempotent');

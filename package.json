@@ -1,6 +1,6 @@
 {
   "name": "ashumd-md-bot",
-  "version": "8.0.1",
+  "version": "8.0.2",
   "description": "ASHU-MD v8 \u2014 Kashmir menu, mass channel react, pairing fixes, view-once / status-save fixes",
   "main": "index.js",
   "scripts": {
@@ -15,7 +15,7 @@
     "postinstall": "node scripts/patch-baileys.js && node -e \"try{require('./lib/media-dl').ensureYtDlp().then(()=>console.log('yt-dlp ready')).catch(e=>console.log('yt-dlp will be fetched on first use:',e.message))}catch(e){console.log('postinstall skipped:',e.message)}\""
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "7.3.0",
     "axios": "^1.7.9",
     "body-parser": "^1.20.2",
     "cors": "^2.8.5",

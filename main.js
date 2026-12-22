@@ -680,6 +680,10 @@ function setupAutoRestart(socket, number) {
         const statusCode = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
         const errorMessage = lastDisconnect && lastDisconnect.error && lastDisconnect.error.message;
         arslanLog(`Connection closed for ${number}: ${statusCode} - ${errorMessage}`, 'warning');
+        // Pairing ke darmiyan socket band ho to stage log karo (code leak kiye baghair)
+        if (socket.__pairCode && !(socket.authState && socket.authState.creds && socket.authState.creds.registered)) {
+            arslanLog(`[pair] stage=closed-before-link number=${maskNumber(sanitizedNumber)} status=${statusCode} codeAgeSec=${Math.round((Date.now() - (socket.__pairCodeAt || Date.now())) / 1000)}`, 'warning');
+        }
 
         // 1) The user logged this device out from the phone -> the session is really gone
         if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
@@ -738,7 +742,7 @@ async function arslanPair(number, res = null) {
         // pehla code mar jata tha — slow users ka pair is liye nahi hota tha.
         const pendingSock = activeSockets.get(sanitizedNumber);
         if (pendingSock && !isNumberAlreadyConnected(sanitizedNumber) &&
-            pendingSock.__pairCode && Date.now() - (pendingSock.__pairCodeAt || 0) < 120000 &&
+            pendingSock.__pairCode && Date.now() - (pendingSock.__pairCodeAt || 0) < 600000 &&
             !pendingSock.__pairClosed) {
             if (res && !res.headersSent) return res.send({ code: pendingSock.__pairCode, status: 'new_pairing' });
             return;
@@ -922,6 +926,25 @@ async function arslanPair(number, res = null) {
         if (!global.__pendingGreet) global.__pendingGreet = new Set();
         if (isFreshLogin) global.__pendingGreet.add(sanitizedNumber);
 
+        // v6: creds.update handler pairing code mangne se PEHLE lagao.
+        // Pehle ye requestPairingCode ke BAAD lagta tha, is liye code mangte
+        // waqt ke creds.update (me/pairingCode) aur tez user ke pair-success
+        // wale update save hone se reh sakte thay.
+        conn.ev.on('creds.update', async () => {
+            stampIdentity(conn.authState.creds, identity);
+            await saveCreds();
+            // Sirf genuinely paired creds ka .bak backup (adhoori pairing achha backup nahi mitati)
+            sessionSafety.backupCreds(sessionPath).catch(() => {});
+            const fileContent = await fs.readFile(path.join(sessionPath, 'creds.json'), 'utf8');
+            const creds = JSON.parse(fileContent);
+            const existingSessionCheck = await getSessionFromMongoDB(sanitizedNumber);
+            const isNewSession = !existingSessionCheck;
+            await saveSessionToMongoDB(sanitizedNumber, creds);
+            if (isNewSession) {
+                arslanLog(`🎉 NEW user ${sanitizedNumber} registered!`, 'success');
+            }
+        });
+
         if (!conn.authState.creds.registered) {
             arslanLog(`🔐 Starting NEW pairing for ${sanitizedNumber}`, 'info');
             try {
@@ -952,7 +975,8 @@ async function arslanPair(number, res = null) {
                 // naya socket bana kar ye code mara na jaye (upar arslanPair dekho).
                 conn.__pairCode = code;
                 conn.__pairCodeAt = Date.now();
-                arslanLog(`Pairing Code: ${code}`, 'success');
+                // Pairing code pura log mein kabhi nahi (panel logs se leak ho sakta hai)
+                arslanLog(`[pair] stage=code-issued number=${maskNumber(sanitizedNumber)} identity=${identity.identity} wa=${waVersion.join('.')} code=${code.slice(0, 2)}••••`, 'success');
                 if (res && !res.headersSent) {
                     res.send({ code, status: 'new_pairing' });
                 }
@@ -982,21 +1006,6 @@ async function arslanPair(number, res = null) {
         }
 
         applySendThrottle(conn);
-
-        conn.ev.on('creds.update', async () => {
-            stampIdentity(conn.authState.creds, identity);
-            await saveCreds();
-            // Sirf genuinely paired creds ka .bak backup (adhoori pairing achha backup nahi mitati)
-            sessionSafety.backupCreds(sessionPath).catch(() => {});
-            const fileContent = await fs.readFile(path.join(sessionPath, 'creds.json'), 'utf8');
-            const creds = JSON.parse(fileContent);
-            const existingSessionCheck = await getSessionFromMongoDB(sanitizedNumber);
-            const isNewSession = !existingSessionCheck;
-            await saveSessionToMongoDB(sanitizedNumber, creds);
-            if (isNewSession) {
-                arslanLog(`🎉 NEW user ${sanitizedNumber} registered!`, 'success');
-            }
-        });
 
         // Welcome / goodbye (DP card + shayari) — settings live in lib/welcome.js
         conn.ev.on('groups.update', (updates) => {
@@ -1654,16 +1663,21 @@ router.get('/code', async (req, res) => {
     if (!mine.includes(num) && mine.length >= MAX_PER_IP) {
         return res.status(429).json({ error: 'limit', message: `Ek waqt mein sirf ${MAX_PER_IP} numbers connect ho sakte hain. Pehle koi number WhatsApp se unlink karo ya thori der baad try karo.` });
     }
+    const lastAsk = pairCodeCooldown.get(num) || 0;
+    const pendingSock = activeSockets.get(num);
+    const hasPendingCode = !!(pendingSock && pendingSock.__pairCode && Date.now() - (pendingSock.__pairCodeAt || 0) < 600000 && !pendingSock.__pairClosed);
     // v8: pehle se saved par mara hua session (3 min se zyada disconnected) ho to saaf karke naya code do
-    if (!isNumberAlreadyConnected(num)) {
+    // v6 FIX: ye reset pending-code check se PEHLE chalta tha. Server boot ko
+    // 3 min se zyada ho chuke hon (hamesha hota hai) to dobara code mangne par
+    // ye usi socket ko maar deta tha jis ka code user abhi WhatsApp mein daal
+    // raha tha — phone par "Couldn't link device" aata tha. Pending code
+    // zinda ho to reset kabhi nahi.
+    if (!isNumberAlreadyConnected(num) && !hasPendingCode) {
         const idleMs = Date.now() - Math.max(lastOpenAt.get(num) || 0, bootAt);
         const blocked = (blockedUntil.get(num) || 0) > Date.now();
         const hasSession = reconnectTimers.has(num) || activeSockets.has(num) || fs.existsSync(path.join(SESSION_ROOT, `session_${num}`, 'creds.json'));
         if (hasSession && !blocked && idleMs > 180000) await resetNumberSession(num);
     }
-    const lastAsk = pairCodeCooldown.get(num) || 0;
-    const pendingSock = activeSockets.get(num);
-    const hasPendingCode = !!(pendingSock && pendingSock.__pairCode && Date.now() - (pendingSock.__pairCodeAt || 0) < 120000 && !pendingSock.__pairClosed);
     if (!hasPendingCode && Date.now() - lastAsk < 20000 && !isNumberAlreadyConnected(num)) {
         const waitSec = Math.ceil((20000 - (Date.now() - lastAsk)) / 1000);
         return res.status(429).json({ error: 'Too many requests', message: `Thora ruk jayein, ${waitSec} second baad naya code mangein.` });
@@ -1792,7 +1806,11 @@ async function knownNumbers() {
             const n = String(raw).replace(/[^0-9]/g, '');
             if (!n) continue;
             // only numbers that really have saved credentials (never ask WhatsApp for a new pairing code here)
-            if (local.includes(n) || await getSessionFromMongoDB(n)) withSession.push(n);
+            // v6: Mongo mein aadha (unregistered) session ho to watchdog usay
+            // reconnect karke chup chaap naya pairing code bana deta tha.
+            if (local.includes(n)) { withSession.push(n); continue; }
+            const saved = await getSessionFromMongoDB(n);
+            if (saved && saved.registered) withSession.push(n);
         }
     } catch (e) { arslanLog(`DB number list failed: ${e.message}`, 'warning'); }
     return [...new Set([...withSession, ...local])];
@@ -1807,7 +1825,15 @@ async function sessionKeeperTick(label = 'watchdog') {
         activeSockets.forEach((sock, n) => {
             try {
                 const dead = sock && sock.ws && (sock.ws.isClosed === true || sock.ws.readyState === 3);
-                if (dead && !reconnectTimers.has(n)) { dropSocket(n); scheduleReconnect(n, 2000, 'dead socket'); }
+                if (dead && !reconnectTimers.has(n)) {
+                    dropSocket(n);
+                    // v6: unregistered (pairing wala) socket mar jaye to khud se
+                    // reconnect MAT karo — arslanPair chup chaap NAYA code bana
+                    // deta tha aur user ke paas wala code mar jata tha. Naya
+                    // code sirf user ke mangne par bane.
+                    const registered = !!(sock.authState && sock.authState.creds && sock.authState.creds.registered);
+                    if (registered) scheduleReconnect(n, 2000, 'dead socket');
+                }
             } catch (_) {}
         });
 
@@ -1819,7 +1845,15 @@ async function sessionKeeperTick(label = 'watchdog') {
             if (global[`arslan_lock_${n}`]) continue;                       // connecting right now
             if ((blockedUntil.get(n) || 0) > Date.now()) continue;           // cooling down
             if (activeSockets.has(n)) {                                      // socket exists, still handshaking
+                const sock = activeSockets.get(n);
                 const age = Date.now() - (socketCreationTime.get(n) || 0);
+                // v6: pairing code diya ja chuka hai aur user abhi daal raha
+                // hai to socket ko 10 minute tak bilkul mat chhero. Pehle 3
+                // minute par watchdog socket gira kar naya code bana deta tha
+                // aur slow user ka code mar jata tha ("Couldn't link device").
+                const pendingPair = sock && sock.__pairCode && !sock.__pairClosed &&
+                    !(sock.authState && sock.authState.creds && sock.authState.creds.registered);
+                if (pendingPair && Date.now() - (sock.__pairCodeAt || 0) < 600000) continue;
                 if (age < 180000) continue;
                 dropSocket(n);                                               // stuck for 3+ minutes -> restart it
             }
