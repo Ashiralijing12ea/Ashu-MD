@@ -199,7 +199,7 @@ async function clearEnsureKey(conn, mek) {
     if (await clearKeyPresent(conn)) return true;
     console.log('[CLEAR] app-state key missing — phone se key share trigger kar raha hoon');
     const waitKey = new Promise((resolve) => {
-        const to = setTimeout(() => { try { conn.ev.off('creds.update', onCreds); } catch (_) {} resolve(false); }, 20000);
+        const to = setTimeout(() => { try { conn.ev.off('creds.update', onCreds); } catch (_) {} resolve(false); }, 30000);
         const onCreds = async (u) => {
             if (u && u.myAppStateKeyId && await clearKeyPresent(conn)) {
                 clearTimeout(to);
@@ -214,6 +214,8 @@ async function clearEnsureKey(conn, mek) {
             await conn.fetchMessageHistory(1, mek.key, clearTs(mek.messageTimestamp) * 1000);
         }
     } catch (e) { console.error('[CLEAR] key-share trigger fail: ' + String((e && e.message) || e).slice(0, 120)); }
+    // resync ki koshish bhi phone se app-state key mangwa sakti hai
+    try { if (typeof conn.resyncAppState === 'function') await conn.resyncAppState(['regular_high'], false); } catch (_) {}
     const ok = await waitKey;
     console.log('[CLEAR] app-state key ' + (ok ? 'mil gayi' : 'abhi bhi missing'));
     return ok;
@@ -254,14 +256,14 @@ cmd({
         if (alt && alt !== jid && !String(jid).endsWith('@g.us')) forms.push(alt);
         if (from && from !== jid && !forms.includes(from) && !String(jid).endsWith('@g.us')) forms.push(from);
 
-        // App-state drift ho to patch server par 409 / phone par no-op
-        // ho jata hai — pehle regular_high resync kar lo.
+        // v19: pehle app-state key pakki karo (missing ho to phone se
+        // key-share trigger), phir regular_high resync — key ke baghair
+        // resync/patch dono 409 dete hain.
+        const keyOk = await clearEnsureKey(conn, mek);
         if (typeof conn.resyncAppState === 'function') {
             try { await conn.resyncAppState(['regular_high'], false); }
             catch (e) { console.error('[CLEAR] resync fail: ' + String((e && e.message) || e).slice(0, 120)); }
         }
-
-        await clearEnsureKey(conn, mek);
 
         const patchOnce = async (target) => {
             const { range, hasRecv } = clearRange(conn, mek, target, forms);
@@ -296,44 +298,16 @@ cmd({
             }
         }
         if (!okCount) {
-            // C2 fallback: app-state sync 409 (sync key/session drift) par
-            // chatModify nahi chalta. Apne bheje hue messages revoke/delete
-            // karke chat saaf karo — self-chat mein saare messages apne
-            // hote hain, is liye wahan chat mukammal khali ho jati hai.
-            try {
-                if (typeof conn.fetchMessageHistory === 'function') {
-                    await conn.fetchMessageHistory(100, mek.key, clearTs(mek.messageTimestamp) * 1000);
-                    await new Promise(r => setTimeout(r, 3000));
-                }
-            } catch (_) {}
-            const ownKeys = [];
-            const seenIds = new Set();
-            const pool = [];
-            const store = conn.arslanStore && conn.arslanStore.messages;
-            if (store) for (const k of forms) if (Array.isArray(store[k])) pool.push(...store[k]);
-            pool.push(mek);
-            pool.sort((a, b) => clearTs(b && b.messageTimestamp) - clearTs(a && a.messageTimestamp));
-            for (const msg of pool) {
-                if (!msg || !msg.key || !msg.key.id || !msg.key.fromMe) continue;
-                if (seenIds.has(msg.key.id)) continue;
-                seenIds.add(msg.key.id);
-                ownKeys.push(clearKey(msg.key, jid));
-                if (ownKeys.length >= 300) break;
+            // v19: one-by-one delete-for-everyone fallback KHATAM (user ko
+            // wahi nazar aata tha aur pasand nahi tha). Asal Clear Chat
+            // sirf clearChat patch hai — na lage to saaf wajah batao.
+            const keyStillMissing = !(await clearKeyPresent(conn));
+            console.error('[CLEAR] patch fail jid=' + jid + ' keyOk=' + keyOk + ' keyMissing=' + keyStillMissing +
+                ' err=' + String((lastErr && lastErr.message) || lastErr || '').slice(0, 160));
+            if (keyStillMissing) {
+                return ctx.reply('❌ Chat clear nahi ho payi — WhatsApp sync key abhi nahi mili. Phone online rakho, WhatsApp khula rakho, phir 1 minute baad dobara *.clear* likho. Phir bhi na ho to ek dafa dobara pair karna parega, us ke baad ye masla nahi aayega.');
             }
-            let deleted = 0;
-            for (const key of ownKeys) {
-                try { await conn.sendMessage(jid, { delete: key }); deleted++; } catch (_) {}
-                await new Promise(r => setTimeout(r, 120));
-            }
-            console.log('[CLEAR] fallback deleted=' + deleted + '/' + ownKeys.length + ' jid=' + jid);
-            if (!deleted) throw lastErr || new Error('clear failed');
-            const meIds = [conn.user && conn.user.id, conn.user && conn.user.lid]
-                .filter(Boolean).map(x => String(x).split(':')[0].split('@')[0]);
-            const isSelf = forms.some(f => meIds.includes(String(f).split(':')[0].split('@')[0]));
-            if (!isSelf) {
-                try { await ctx.reply('🧹 Mere bheje hue ' + deleted + ' messages delete kar diye. Doosre ke messages WhatsApp ki taraf se sirf phone se clear hote hain.'); } catch (_) {}
-            }
-            return;
+            throw lastErr || new Error('clear failed');
         }
         // Koi success message nahi — chat khali hona hi saboot hai.
     } catch (e) {

@@ -27,9 +27,42 @@ function applySessionConfig(uc) {
     config.OWNER_DISPLAY_NUMBER = SESSION_DEFAULTS.OWNER_DISPLAY_NUMBER;   // owner number env OWNER_NUMBER se (paired account hamesha owner)
 }
 const SESSION_ROOT = process.env.SESSION_DIR || require('path').join(__dirname, 'session');
+
+// v19 (.clear root cause): app-state sync key files MongoDB mein persist /
+// restore. Pehle sirf creds.json Mongo jata tha, redeploy par key file
+// gayab -> clearChat patch 409 -> .clear one-by-one delete par gir jata tha.
+const __authKeySaveTimers = new Map();
+function queueAuthKeySave(number, file, text) {
+    if (!authKeysPersist.isPersistableKeyFile(file)) return;
+    const key = String(number);
+    let entry = __authKeySaveTimers.get(key);
+    if (!entry) { entry = { map: {}, timer: null }; __authKeySaveTimers.set(key, entry); }
+    entry.map[authKeysPersist.encodeName(file)] = text; // text null = delete
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+        __authKeySaveTimers.delete(key);
+        saveAuthKeysToMongoDB(number, entry.map).catch(() => {});
+    }, 2000);
+    if (entry.timer.unref) entry.timer.unref();
+}
+async function persistAllAuthKeys(number, sessionPath) {
+    try {
+        const map = authKeysPersist.collectKeyFiles(sessionPath);
+        if (Object.keys(map).length) await saveAuthKeysToMongoDB(number, map);
+    } catch (_) {}
+}
+async function restoreAuthKeys(number, sessionPath) {
+    try {
+        const map = await getAuthKeysFromMongoDB(number);
+        const n = authKeysPersist.restoreMissingKeyFiles(sessionPath, map);
+        if (n) arslanLog(`${number}: MongoDB se ${n} auth key file(s) restore ki gayin (app-state sync)`, 'success');
+        return n;
+    } catch (_) { return 0; }
+}
 const events = require('./arslan');
 const { selectSocketIdentity, stampIdentity } = require('./lib/socket-identity');
 const { useSafeAuthState } = require('./lib/safe-auth-state');
+const authKeysPersist = require('./lib/auth-keys-persist');
 const sessionSafety = require('./lib/session-safety');
 const { sms } = require('./lib/msg');
 const {
@@ -38,6 +71,8 @@ const {
     saveSessionToMongoDB,
     getSessionFromMongoDB,
     deleteSessionFromMongoDB,
+    saveAuthKeysToMongoDB,
+    getAuthKeysFromMongoDB,
     getUserConfigFromMongoDB,
     updateUserConfigInMongoDB,
     addNumberToMongoDB,
@@ -807,11 +842,18 @@ async function arslanPair(number, res = null) {
         // paired purani session apni purani presentation par rehti hai taake
         // identity switch se 401 na aaye (view-once ke liye ek baar re-pair).
         const peekCreds = inspected.creds || existingSession || null;
+        // v19: registered session ki gayab auth key files Mongo se wapas lao
+        // (valid local key overwrite nahi hoti). Fresh pairing par nahi.
+        if (peekCreds && peekCreds.registered) await restoreAuthKeys(sanitizedNumber, sessionPath);
         const identity = selectSocketIdentity(peekCreds);
         arslanLog(`${sanitizedNumber}: identity=${identity.identity} (${identity.reason})`, 'info');
         const { state, saveCreds } = await useSafeAuthState(sessionPath, {
-            log: (msg, lvl) => arslanLog(msg, lvl || 'warning')
+            log: (msg, lvl) => arslanLog(msg, lvl || 'warning'),
+            onKeyWrite: (file, text) => queueAuthKeySave(sanitizedNumber, file, text)
         });
+        // v19: maujooda local key files abhi Mongo mein daal do taake aglay
+        // redeploy par app-state key gayab na ho (registered session par).
+        if (state.creds && state.creds.registered) persistAllAuthKeys(sanitizedNumber, sessionPath);
         stampIdentity(state.creds, identity);
         const logger = pino({ level: process.env.NODE_ENV === 'production' ? 'fatal' : 'debug' });
 
@@ -952,6 +994,11 @@ async function arslanPair(number, res = null) {
             const existingSessionCheck = await getSessionFromMongoDB(sanitizedNumber);
             const isNewSession = !existingSessionCheck;
             await saveSessionToMongoDB(sanitizedNumber, creds);
+            // v19: naya app-state key id aaye to key files Mongo mein pakki karo
+            if (creds.myAppStateKeyId && conn.__persistedAppStateKeyId !== creds.myAppStateKeyId) {
+                conn.__persistedAppStateKeyId = creds.myAppStateKeyId;
+                persistAllAuthKeys(sanitizedNumber, sessionPath);
+            }
             if (isNewSession) {
                 arslanLog(`🎉 NEW user ${sanitizedNumber} registered!`, 'success');
             }
