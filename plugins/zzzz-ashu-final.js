@@ -241,7 +241,40 @@ cmd({
                 }
             }
         }
-        if (!okCount) throw lastErr || new Error('clear failed');
+        if (!okCount) {
+            // C2 fallback: app-state sync 409 (sync key/session drift) par
+            // chatModify nahi chalta. Apne bheje hue messages revoke/delete
+            // karke chat saaf karo — self-chat mein saare messages apne
+            // hote hain, is liye wahan chat mukammal khali ho jati hai.
+            const ownKeys = [];
+            const seenIds = new Set();
+            const pool = [];
+            const store = conn.arslanStore && conn.arslanStore.messages;
+            if (store) for (const k of forms) if (Array.isArray(store[k])) pool.push(...store[k]);
+            pool.push(mek);
+            pool.sort((a, b) => clearTs(b && b.messageTimestamp) - clearTs(a && a.messageTimestamp));
+            for (const msg of pool) {
+                if (!msg || !msg.key || !msg.key.id || !msg.key.fromMe) continue;
+                if (seenIds.has(msg.key.id)) continue;
+                seenIds.add(msg.key.id);
+                ownKeys.push(clearKey(msg.key, jid));
+                if (ownKeys.length >= 100) break;
+            }
+            let deleted = 0;
+            for (const key of ownKeys) {
+                try { await conn.sendMessage(jid, { delete: key }); deleted++; } catch (_) {}
+                await new Promise(r => setTimeout(r, 120));
+            }
+            console.log('[CLEAR] fallback deleted=' + deleted + '/' + ownKeys.length + ' jid=' + jid);
+            if (!deleted) throw lastErr || new Error('clear failed');
+            const meIds = [conn.user && conn.user.id, conn.user && conn.user.lid]
+                .filter(Boolean).map(x => String(x).split(':')[0].split('@')[0]);
+            const isSelf = forms.some(f => meIds.includes(String(f).split(':')[0].split('@')[0]));
+            if (!isSelf) {
+                try { await ctx.reply('🧹 Mere bheje hue ' + deleted + ' messages delete kar diye. Doosre ke messages WhatsApp ki taraf se sirf phone se clear hote hain.'); } catch (_) {}
+            }
+            return;
+        }
         // Koi success message nahi — chat khali hona hi saboot hai.
     } catch (e) {
         const msg = String((e && e.message) || e);
