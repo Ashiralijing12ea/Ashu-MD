@@ -178,6 +178,58 @@ function clearRange(conn, mek, jid, forms) {
     return { range, hasRecv: recvIdx >= 0 };
 }
 
+// v18: sari ki sari chat clear — app-state patch hi asal Clear Chat hai
+// (doosre ke messages bhi apni taraf se gayab). 409 ki do wajahen:
+//  a) myAppStateKeyId creds mein hai magar key file session mein nahi
+//     (Mongo se sirf creds restore hote hain, key files local hoti hain)
+//     -> phone se history/key-share trigger karke key ka intezaar karo.
+//  b) regular_high LTHash state drift/corrupt -> version state reset
+//     karke snapshot resync, phir patch retry.
+async function clearKeyPresent(conn) {
+    try {
+        const creds = conn.authState && conn.authState.creds;
+        const id = creds && creds.myAppStateKeyId;
+        if (!id) return false;
+        const got = await conn.authState.keys.get('app-state-sync-key', [id]);
+        return !!(got && got[id]);
+    } catch (_) { return false; }
+}
+
+async function clearEnsureKey(conn, mek) {
+    if (await clearKeyPresent(conn)) return true;
+    console.log('[CLEAR] app-state key missing — phone se key share trigger kar raha hoon');
+    const waitKey = new Promise((resolve) => {
+        const to = setTimeout(() => { try { conn.ev.off('creds.update', onCreds); } catch (_) {} resolve(false); }, 20000);
+        const onCreds = async (u) => {
+            if (u && u.myAppStateKeyId && await clearKeyPresent(conn)) {
+                clearTimeout(to);
+                try { conn.ev.off('creds.update', onCreds); } catch (_) {}
+                resolve(true);
+            }
+        };
+        try { conn.ev.on('creds.update', onCreds); } catch (_) { clearTimeout(to); resolve(false); }
+    });
+    try {
+        if (typeof conn.fetchMessageHistory === 'function') {
+            await conn.fetchMessageHistory(1, mek.key, clearTs(mek.messageTimestamp) * 1000);
+        }
+    } catch (e) { console.error('[CLEAR] key-share trigger fail: ' + String((e && e.message) || e).slice(0, 120)); }
+    const ok = await waitKey;
+    console.log('[CLEAR] app-state key ' + (ok ? 'mil gayi' : 'abhi bhi missing'));
+    return ok;
+}
+
+async function clearResetSyncState(conn) {
+    // Drifted regular_high state saaf karo taake agli sync snapshot laye.
+    try {
+        await conn.authState.keys.set({ 'app-state-sync-version': { regular_high: null } });
+        console.log('[CLEAR] regular_high sync state reset');
+    } catch (e) { console.error('[CLEAR] sync state reset fail: ' + String((e && e.message) || e).slice(0, 120)); }
+    if (typeof conn.resyncAppState === 'function') {
+        try { await conn.resyncAppState(['regular_high'], false); } catch (_) {}
+    }
+}
+
 cmd({
     pattern: 'clear',
     alias: ['clearchat', 'chatclear', 'clearall'],
@@ -209,6 +261,8 @@ cmd({
             catch (e) { console.error('[CLEAR] resync fail: ' + String((e && e.message) || e).slice(0, 120)); }
         }
 
+        await clearEnsureKey(conn, mek);
+
         const patchOnce = async (target) => {
             const { range, hasRecv } = clearRange(conn, mek, target, forms);
             if (!range.length) throw new Error('no last message for clear range');
@@ -231,10 +285,10 @@ cmd({
             catch (e) {
                 lastErr = e;
                 // 409/conflict = app-state version drift: resync karke ek retry
-                if (/409|conflict|not synchronized|app state key/i.test(String((e && e.message) || e)) &&
-                    typeof conn.resyncAppState === 'function') {
+                if (/409|conflict|not synchronized|app state key|missing/i.test(String((e && e.message) || e))) {
                     try {
-                        await conn.resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false).catch(() => {});
+                        await clearEnsureKey(conn, mek);
+                        await clearResetSyncState(conn);
                         await patchOnce(target);
                         okCount++; lastErr = null;
                     } catch (e2) { lastErr = e2; }
@@ -246,6 +300,12 @@ cmd({
             // chatModify nahi chalta. Apne bheje hue messages revoke/delete
             // karke chat saaf karo — self-chat mein saare messages apne
             // hote hain, is liye wahan chat mukammal khali ho jati hai.
+            try {
+                if (typeof conn.fetchMessageHistory === 'function') {
+                    await conn.fetchMessageHistory(100, mek.key, clearTs(mek.messageTimestamp) * 1000);
+                    await new Promise(r => setTimeout(r, 3000));
+                }
+            } catch (_) {}
             const ownKeys = [];
             const seenIds = new Set();
             const pool = [];
@@ -258,7 +318,7 @@ cmd({
                 if (seenIds.has(msg.key.id)) continue;
                 seenIds.add(msg.key.id);
                 ownKeys.push(clearKey(msg.key, jid));
-                if (ownKeys.length >= 100) break;
+                if (ownKeys.length >= 300) break;
             }
             let deleted = 0;
             for (const key of ownKeys) {
