@@ -482,6 +482,11 @@ let waVersionCache = { at: 0, version: null };
 // hota, is liye race lagaya hai taake pairing is par atki na rahe.
 const WA_VERSION_FALLBACK = [2, 3000, 1060042243];
 async function getWaVersion() {
+    // v9: Baileys 7.3.0 ke bundled WA version par pin karo. Live fetched
+    // version (web.whatsapp.com se) is se aage nikal jata hai aur Android
+    // companion_hello par WhatsApp "Internal Server Error" (500) de sakta
+    // hai — proto/version mismatch. Fetched chahiye to env WA_VERSION_FETCH=1.
+    if (String(process.env.WA_VERSION_FETCH || '') !== '1') return WA_VERSION_FALLBACK;
     if (waVersionCache.version && Date.now() - waVersionCache.at < 6 * 3600 * 1000) return waVersionCache.version;
     try {
         const v = await Promise.race([
@@ -500,6 +505,9 @@ async function getWaVersion() {
 
 // 5) /code (pair website): same number can ask for a new code only every 20 s
 const pairCodeCooldown = new Map();
+// v9: WhatsApp companion_hello par 500/rate de to us number ko kuch dair
+// roko — bar bar code mangna WhatsApp ki rok aur sakht kar deta hai.
+const pairWaBlockedUntil = new Map();
 
 // ---------- multi-server pairing site ----------
 // Run several copies of this bot (different hosts). Each copy has its own SERVER_ID / SERVER_NAME /
@@ -827,7 +835,9 @@ async function arslanPair(number, res = null) {
             cachedGroupMetadata: async (jid) => { const hit = groupMetaCache.get(`${sanitizedNumber}|${jid}`); return hit ? hit.meta : undefined; },
             // 🛑 ANTI-SPAM: false — bot apne messages ko dobara process nahi karega
             emitOwnEvents: false,
-            fireInitQueries: true,
+            // v9: unregistered (pairing) socket par init queries mat bhejo —
+            // companion_hello se pehle fazool queries pairing ko bigaar sakti hain.
+            fireInitQueries: !!(peekCreds && peekCreds.registered),
             generateHighQualityLinkPreview: false,
             syncFullHistory: false,
             markOnlineOnConnect: false,
@@ -953,12 +963,17 @@ async function arslanPair(number, res = null) {
                 // kuch users ke paas "could not link device" deta tha.
                 const gate = await conn.__pairReady;
                 if (!gate.ready) throw new Error('Pairing socket ready nahi hua — thori der baad dobara code lo');
+                // v9: qr gate ke foran baad code mat mango, handshake settle
+                // honay do (1.5-2.5s jitter) — jaldi request par WA 500 deta hai.
+                await delay(1500 + Math.floor(Math.random() * 1000));
                 // Ek socket par sirf EK code request. Pehle 3 retry hote thay: har
                 // retry naya code bana kar pehle ko mar deta tha aur WhatsApp
                 // rate-overlimit bhi laga deta tha. Ab companion_hello ka jawab
                 // await hota hai (patch-baileys pair-await-hello), is liye server
                 // mana kare to yahin saaf error milta hai, mara code nahi milta.
-                let code = await conn.requestPairingCode(sanitizedNumber, buildCustomPairCode());
+                // v9: custom/fixed code kabhi mat bhejo (env set ho tab bhi) —
+                // reused fixed code par WhatsApp companion_hello mana kar deta hai.
+                let code = await conn.requestPairingCode(sanitizedNumber);
                 if (!code) throw new Error('Pairing code not received');
                 // Settle: code milna != server ne mana. Socket foran mar jaye to
                 // mara hua code user ko mat do — saaf error do, fresh koshish hogi.
@@ -981,7 +996,11 @@ async function arslanPair(number, res = null) {
                     res.send({ code, status: 'new_pairing' });
                 }
             } catch (error) {
-                arslanLog(`Failed to request pairing code: ${error.message}`, 'error');
+                const waStatus = (error && error.output && error.output.statusCode) || (error && error.data) || '';
+                arslanLog(`[pair] stage=code-failed number=${maskNumber(sanitizedNumber)} identity=${identity.identity} wa=${waVersion.join('.')} status=${waStatus} error=${String(error.message || error).slice(0, 160)}`, 'error');
+                if (/internal server error|internal-server-error|rate-overlimit|too many|429|500/i.test(String(error.message || error))) {
+                    pairWaBlockedUntil.set(sanitizedNumber, Date.now() + 10 * 60 * 1000);
+                }
                 // Aadhi registration saaf karo taake agli koshish bilkul fresh
                 // socket/keys se ho — aadha session hi "kuch users ka pair
                 // kabhi nahi hota" ki sab se bari wajah tha.
@@ -990,8 +1009,8 @@ async function arslanPair(number, res = null) {
                 await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
                 if (res && !res.headersSent) {
                     const raw = String((error && error.message) || error || 'Unknown error');
-                    const friendly = /rate-overlimit|too many|429/i.test(raw)
-                        ? 'WhatsApp ne kuch dair ke liye code rok diya hai (rate limit). 5-10 minute baad dobara try karein, bar bar code na mangein.'
+                    const friendly = /internal server error|internal-server-error|rate-overlimit|too many|429|500/i.test(raw)
+                        ? 'WhatsApp ne is waqt code rok diya hai (bar bar koshish ki wajah se). 10 minute ruk kar sirf EK dafa code mangein, bar bar button na dabayein.'
                         : /bad-request|400/i.test(raw)
                             ? 'WhatsApp ne is number ke liye code mana kar diya. Number country code ke saath sahi likhein aur thori der baad dobara try karein.'
                             : raw;
@@ -1664,6 +1683,12 @@ router.get('/code', async (req, res) => {
     if (!mine.includes(num) && mine.length >= MAX_PER_IP) {
         return res.status(429).json({ error: 'limit', message: `Ek waqt mein sirf ${MAX_PER_IP} numbers connect ho sakte hain. Pehle koi number WhatsApp se unlink karo ya thori der baad try karo.` });
     }
+    const waBlockedMs = (pairWaBlockedUntil.get(num) || 0) - Date.now();
+    if (waBlockedMs > 0 && !isNumberAlreadyConnected(num)) {
+        const waitMin = Math.ceil(waBlockedMs / 60000);
+        const msg = `WhatsApp ne is number par code roka hua hai. ${waitMin} minute ruk kar sirf ek dafa code mangein.`;
+        return res.status(429).json({ error: msg, message: msg });
+    }
     const lastAsk = pairCodeCooldown.get(num) || 0;
     const pendingSock = activeSockets.get(num);
     const hasPendingCode = !!(pendingSock && pendingSock.__pairCode && Date.now() - (pendingSock.__pairCodeAt || 0) < 600000 && !pendingSock.__pairClosed);
@@ -1703,7 +1728,7 @@ router.get('/code', async (req, res) => {
     try { await arslanPair(num, res); }
     catch (e) {
         const raw = String((e && e.message) || e || '');
-        if (!res.headersSent && !/rate-overlimit|too many|429/i.test(raw)) {
+        if (!res.headersSent && !/internal server error|internal-server-error|rate-overlimit|too many|429|500/i.test(raw)) {
             // Ek fresh koshish khud kar lo — user ko dobara button na dabana pare.
             await delay(4000);
             try { await arslanPair(num, res); }
