@@ -856,6 +856,10 @@ async function arslanPair(number, res = null) {
         // code only). Us se pehle requestPairingCode creds.me set kar deta hai
         // aur Baileys login node bhej kar connection gira deta hai (428).
         conn.__pairClosed = false;
+        // v12: close listener hamesha rakho — pehle gate ke qr par listener
+        // hat jata tha, is liye socket marne ke baad bhi __pairClosed false
+        // rehta tha aur mara hua pending code dobara mil sakta tha.
+        conn.ev.on('connection.update', (u) => { if (u && u.connection === 'close') conn.__pairClosed = true; });
         if (!conn.authState.creds.registered) {
             conn.__pairReady = new Promise((resolve) => {
                 const onUp = (u) => {
@@ -865,8 +869,6 @@ async function arslanPair(number, res = null) {
                 conn.ev.on('connection.update', onUp);
                 setTimeout(() => resolve({ ready: false, timeout: true }), 30000);
             });
-        } else {
-            conn.ev.on('connection.update', (u) => { if (u && u.connection === 'close') conn.__pairClosed = true; });
         }
         arslanStore.bind(conn.ev);
         conn.arslanStore = arslanStore;   // vv / antidelete / statussave isi se asli message dhoondte hain

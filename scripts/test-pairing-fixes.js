@@ -22,11 +22,11 @@ assert.strictEqual(selectSocketIdentity({ registered: true, me: { id: '1@s.whats
 // 2) Patch groups
 const patch = require(path.join(root, 'scripts', 'patch-baileys'));
 const ids = patch.GROUPS.map(g => g.id);
-for (const id of ['ack-me', 'linkcode-guard', 'companion-refresh', 'pair-nonce', 'pair-await-hello', 'pair-hello-android', 'mex-argo']) {
+for (const id of ['ack-me', 'linkcode-guard', 'companion-refresh', 'pair-nonce', 'pair-await-hello', 'pair-hello-android', 'pair-ua-android', 'mex-argo']) {
     assert.ok(ids.includes(id), `patch group missing: ${id}`);
 }
 
-for (const id of ['pair-spoof-id', 'pair-display', 'pair-ua-device']) {
+for (const id of ['pair-spoof-id', 'pair-display']) {
     assert.ok(!ids.includes(id), `deviant patch group wapas aa gaya: ${id} (v6 mein hataya tha)`);
 }
 
@@ -43,6 +43,8 @@ if (fs.existsSync(path.join(baileysRoot, 'package.json'))) {
     const helloJs = fs.readFileSync(path.join(baileysRoot, 'lib', 'Utils', 'companion-reg-client-utils.js'), 'utf8');
     assert.ok(helloJs.includes('ashu-patch:pair-hello-android'), 'pair-hello-android marker nahi mila');
     assert.ok(helloJs.includes('(Android)`'), 'canonical Chrome (Android) display nahi mila');
+    const uaJs = fs.readFileSync(path.join(baileysRoot, 'lib', 'Utils', 'validate-connection.js'), 'utf8');
+    assert.ok(uaJs.includes('ashu-patch:pair-ua-android'), 'pair-ua-android marker nahi mila');
     const mexJs = fs.readFileSync(path.join(baileysRoot, 'lib', 'Socket', 'mex.js'), 'utf8');
     assert.ok(mexJs.includes('ashu-patch:mex-argo'), 'mex-argo marker nahi mila');
     console.log('installed Baileys par patches OK + idempotent');

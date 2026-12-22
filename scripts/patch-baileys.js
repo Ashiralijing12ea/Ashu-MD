@@ -20,9 +20,15 @@
 //      '0' (0x30) bhejta hai; server ko null byte (0x00) chahiye (#2872).
 //      Band: BAILEYS_NONCE_PATCH=0
 //   I) pair-hello-android — sirf companion_hello ke platform field
-//      canonical karo (id 1, display 'Chrome (Android)'); registration /
-//      identity / UA device stock Android hi rehte hain.
+//      canonical karo (id 1, display 'Chrome (Android)').
 //      Band: BAILEYS_PAIR_HELLO_ANDROID=0
+//   J) pair-ua-android — v12: code mil jata tha lekin phone link par
+//      "Couldn't link device" deta tha. Stock 7.3 UA platform ANDROID
+//      lekin device 'Desktop' bhejta hai — registration ANDROID_PHONE
+//      ke saath ye mismatch hai. Android tuple par device 'Android'
+//      karo (purana Ashu spoof bhi yahi tha; view-once forks bhi UA
+//      device Android rakhte hain). Web tuple par Desktop hi rahega.
+//      Band: BAILEYS_PAIR_UA_ANDROID=0
 //   G) pair-await-hello — rc14 requestPairingCode companion_hello fire-and-
 //      forget bhejta hai: server mana kar de (bad-request / rate-overlimit)
 //      tab bhi code mil jata hai jo kabhi pair nahi hota. Upstream (7.2.x)
@@ -154,6 +160,17 @@ const GROUPS = [
         ]],
         doneIf: s => /ashu-patch:pair-hello-android/.test(s),
         skip: () => process.env.BAILEYS_PAIR_HELLO_ANDROID === '0'
+    },
+    {
+        id: 'pair-ua-android', file: 'lib/Utils/validate-connection.js',
+        // J) UA platform ANDROID + device 'Desktop' mismatch link stage
+        // par reject hota hai. Sirf Android tuple par device 'Android'.
+        edits: [[
+            "        device: 'Desktop',",
+            "        device: config.browser[1].toLocaleLowerCase().includes('android') ? 'Android' : 'Desktop', /* ashu-patch:pair-ua-android */"
+        ]],
+        doneIf: s => /ashu-patch:pair-ua-android/.test(s),
+        skip: () => process.env.BAILEYS_PAIR_UA_ANDROID === '0'
     },
     {
         id: 'mex-argo', file: 'lib/Socket/mex.js',
