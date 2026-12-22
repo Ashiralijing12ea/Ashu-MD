@@ -1363,7 +1363,8 @@ async function arslanPair(number, res = null) {
 
     } catch (err) {
         arslanLog(`᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ Pair error: ${err.message}`, 'error');
-        if (res && !res.headersSent) return res.status(500).json({ error: 'Internal Server Error', message: String((err && err.message) || err || 'Unknown error'), details: String((err && err.message) || err || '') });
+        if (res && res.__noRetry && !res.headersSent) throw err; // /code retry/final jawab khud dega
+        if (res && !res.headersSent) { const msg = (err && err.friendly) || String((err && err.message) || err || 'Unknown error'); return res.status(500).json({ error: msg, message: msg }); }
     } finally {
         if (connectionLockKey) global[connectionLockKey] = false;
     }
