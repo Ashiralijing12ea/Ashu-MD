@@ -9,7 +9,7 @@ const port = process.env.PORT || 8000;
 const bodyParser = require('body-parser');
 const cors = require('cors');
 
-const BUILD_MARKER = 'ashu-fix-v6-pairing';
+const BUILD_MARKER = 'ashu-fix-v7-pairing';
 let botState = 'loading';
 let botError = null;
 

@@ -1678,9 +1678,9 @@ router.get('/code', async (req, res) => {
         const hasSession = reconnectTimers.has(num) || activeSockets.has(num) || fs.existsSync(path.join(SESSION_ROOT, `session_${num}`, 'creds.json'));
         if (hasSession && !blocked && idleMs > 180000) await resetNumberSession(num);
     }
-    if (!hasPendingCode && Date.now() - lastAsk < 20000 && !isNumberAlreadyConnected(num)) {
-        const waitSec = Math.ceil((20000 - (Date.now() - lastAsk)) / 1000);
-        return res.status(429).json({ error: 'Too many requests', message: `Thora ruk jayein, ${waitSec} second baad naya code mangein.` });
+    if (!hasPendingCode && Date.now() - lastAsk < 8000 && !isNumberAlreadyConnected(num)) {
+        const waitSec = Math.ceil((8000 - (Date.now() - lastAsk)) / 1000);
+        return res.status(429).json({ error: `Thora ruk jayein, ${waitSec} second baad naya code mangein.`, message: `Thora ruk jayein, ${waitSec} second baad naya code mangein.` });
     }
     // chosen logical server full? (a number already living on that server is always allowed back in)
     const wanted = validShard(req.query.server);
@@ -1700,7 +1700,8 @@ router.get('/code', async (req, res) => {
     // ban kar pura process gira sakta tha aur sab sessions disconnect ho jate thay.
     try { await arslanPair(num, res); }
     catch (e) {
-        if (!res.headersSent) res.status(500).json({ error: 'Failed to get pairing code', message: 'Code nahi ban saka, thori der baad dobara try karein.' });
+        pairCodeCooldown.delete(num); // fail ho jaye to user ko cooldown mein mat phansao
+        if (!res.headersSent) res.status(500).json({ error: 'Code nahi ban saka, dobara try karein.', message: 'Code nahi ban saka, dobara try karein.' });
     }
 });
 router.get('/status', async (req, res) => {
