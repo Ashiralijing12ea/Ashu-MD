@@ -4,8 +4,10 @@
 // Note: .audio pehle se .play (gana) ka alias tha — is liye ye file zz- se
 // shuru hoti hai (song.js ke baad load) aur .audio par agar video reply na
 // ho to purana gana wala kaam hi hota hai, kuch tootta nahi.
-// WhatsApp sticker (webp) mein awaaz technically nahi hoti — is liye sticker
-// ke foran baad video ki awaaz voice note mein bhejte hain, dono saath milte hain.
+// WhatsApp ka NATIVE sound sticker: ek hi sticker, speaker icon ke saath,
+// tap karne par video ki awaaz bajti hai. Baileys 7.3 sendMessage({sticker,
+// sound}) ko audioStickerMessage mein wrap karta hai (animated webp + ogg opus
+// alag alag upload). Native send fail ho to purana sticker+voice fallback.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -62,7 +64,8 @@ async function videoToSticker(input, dir) {
         const a = ATTEMPTS[i];
         const out = path.join(dir, `out${i}.webp`);
         await run(['-i', input, '-t', String(a.t), '-an',
-            '-vf', `fps=${a.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:-1:-1:color=0x00000000,format=rgba`,
+            // Sound sticker poora 512x512 bhara hona chahiye — cover/crop, khali kinare nahi
+            '-vf', `fps=${a.fps},scale=512:512:force_original_aspect_ratio=increase,crop=512:512,format=rgba`,
             '-loop', '0', '-c:v', 'libwebp', '-quality', String(a.q), '-compression_level', '6', out]);
         const buf = fs.readFileSync(out);
         if (!best || buf.length < best.buf.length) best = { buf, seconds: a.t };
@@ -88,7 +91,7 @@ async function extractAudio(input, dir, seconds) {
 cmd({
     pattern: 'audios',
     alias: ['audio', 'audiosticker', 'vsticker'],
-    desc: 'Video ko reply karke video sticker + awaaz banao',
+    desc: 'Video ko reply karke awaaz wala (sound) sticker banao',
     category: 'photoedit',
     react: '🧩',
     use: '.audios (video par reply)',
@@ -101,7 +104,7 @@ cmd({
             const song = findCommand('song');
             if (song && typeof song.function === 'function') return song.function(conn, mek, m, ctx);
         }
-        return ctx.reply('🧩 Kisi *video* par reply karke `.audios` likho, video ka sticker aur us ki awaaz dono aa jayenge.\n\nMisal: video ko reply karo → `.audios`');
+        return ctx.reply('🧩 Kisi *video* par reply karke `.audios` likho, awaaz wala sticker ban jayega — sticker par tap karne se video ki awaaz bajegi.\n\nMisal: video ko reply karo → `.audios`');
     }
     const dir = path.join(os.tmpdir(), 'ashu-audios-' + crypto.randomBytes(5).toString('hex'));
     fs.mkdirSync(dir, { recursive: true });
@@ -113,14 +116,22 @@ cmd({
         const input = path.join(dir, 'in.mp4');
         fs.writeFileSync(input, Buffer.concat(chunks));
         const { buf: sticker, seconds } = await videoToSticker(input, dir);
-        await conn.sendMessage(ctx.from, { sticker }, { quoted: mek });
-        // Sticker mein awaaz nahi hoti — video ki awaaz foran baad voice note mein.
-        // Audio fail ho to sticker phir bhi gaya hua hai, sirf chhota sa note.
         const sound = await extractAudio(input, dir, seconds);
         if (sound) {
-            await conn.sendMessage(ctx.from, { audio: sound, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: mek })
-                .catch(e => console.error('[AUDIOS-SOUND-SEND]', e.message));
+            // NATIVE sound sticker: ek hi message, speaker icon, tap = awaaz.
+            // Baileys {sticker, sound} ko audioStickerMessage bana deta hai.
+            try {
+                await conn.sendMessage(ctx.from, { sticker, sound, isAnimated: true }, { quoted: mek });
+            } catch (e) {
+                // Native fail (purana client/channel waghera) — purana tareeqa:
+                // sticker + awaaz voice note mein, taake kuch na rukay.
+                console.error('[AUDIOS-NATIVE-FALLBACK]', e.message);
+                await conn.sendMessage(ctx.from, { sticker, isAnimated: true }, { quoted: mek });
+                await conn.sendMessage(ctx.from, { audio: sound, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: mek })
+                    .catch(e2 => console.error('[AUDIOS-SOUND-SEND]', e2.message));
+            }
         } else {
+            await conn.sendMessage(ctx.from, { sticker, isAnimated: true }, { quoted: mek });
             ctx.reply('🔇 Is video mein awaaz nahi thi, is liye sirf sticker bheja hai.').catch(() => {});
         }
         conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
