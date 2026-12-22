@@ -48,6 +48,48 @@ function findVideo(m, mek) {
     return null;
 }
 
+// Sticker pack metadata (EXIF): sticker tap / add-to-favorites par
+// pack name "POWERED BY ASHU MD" nazar aata hai. WhatsApp animated webp ke
+// EXIF chunk mein TIFF tag 0x5741 ke andar JSON parhta hai.
+const STICKER_PACK_NAME = 'POWERED BY ASHU MD';
+const STICKER_PACK_AUTHOR = 'ASHU-MD';
+function addStickerExif(webp) {
+    try {
+        if (!Buffer.isBuffer(webp) || webp.length < 21) return webp;
+        if (webp.toString('ascii', 0, 4) !== 'RIFF' || webp.toString('ascii', 8, 12) !== 'WEBP') return webp;
+        // Pehle se EXIF ho to dobara nahi lagana
+        if (webp.includes(Buffer.from('EXIF'))) return webp;
+        const json = Buffer.from(JSON.stringify({
+            'sticker-pack-id': 'ashu-md-audios',
+            'sticker-pack-name': STICKER_PACK_NAME,
+            'sticker-pack-publisher': STICKER_PACK_AUTHOR,
+            emojis: ['🧩']
+        }), 'utf8');
+        // TIFF header + ek IFD entry (tag 0x5741, type undefined, JSON bytes)
+        const exif = Buffer.alloc(26 + json.length);
+        exif.write('II', 0, 'ascii');
+        exif.writeUInt16LE(42, 2);
+        exif.writeUInt32LE(8, 4);          // pehla IFD offset
+        exif.writeUInt16LE(1, 8);          // entries ki tadaad
+        exif.writeUInt16LE(0x5741, 10);    // WhatsApp sticker tag
+        exif.writeUInt16LE(7, 12);         // type: undefined
+        exif.writeUInt32LE(json.length, 14);
+        exif.writeUInt32LE(26, 18);        // JSON ka offset
+        exif.writeUInt32LE(0, 22);         // agla IFD: koi nahi
+        json.copy(exif, 26);
+        // RIFF chunk: 'EXIF' + size + payload (+ odd size par pad byte)
+        const chunk = Buffer.alloc(8 + exif.length + (exif.length % 2));
+        chunk.write('EXIF', 0, 'ascii');
+        chunk.writeUInt32LE(exif.length, 4);
+        exif.copy(chunk, 8);
+        const out = Buffer.concat([webp, chunk]);
+        out.writeUInt32LE(out.length - 8, 4); // RIFF size update
+        // VP8X flags mein EXIF bit (0x08) set karo, warna client EXIF ignore karta hai
+        if (out.toString('ascii', 12, 16) === 'VP8X') out[20] |= 0x08;
+        return out;
+    } catch (_) { return webp; } // metadata fail ho to sticker phir bhi jayega
+}
+
 const MAX_BYTES = 60 * 1024 * 1024;
 const STICKER_MAX = 500 * 1024; // WhatsApp animated sticker limit ke andar
 // Pehle achi quality, size zyada ho to halki quality/fps/duration dobara try
@@ -69,9 +111,10 @@ async function videoToSticker(input, dir) {
             '-loop', '0', '-c:v', 'libwebp', '-quality', String(a.q), '-compression_level', '6', out]);
         const buf = fs.readFileSync(out);
         if (!best || buf.length < best.buf.length) best = { buf, seconds: a.t };
-        if (buf.length <= STICKER_MAX) return { buf, seconds: a.t };
+        if (buf.length <= STICKER_MAX) return { buf: addStickerExif(buf), seconds: a.t };
     }
-    return best; // sab se chhota wala; phir bhi bara ho to WhatsApp mana kar sakta hai
+    // sab se chhota wala; phir bhi bara ho to WhatsApp mana kar sakta hai
+    return { buf: addStickerExif(best.buf), seconds: best.seconds };
 }
 
 // Video ki awaaz (sticker jitni hi, pehle seconds) -> opus voice note buffer.
@@ -141,3 +184,5 @@ cmd({
         ctx.reply('❌ Video sticker nahi ban saka: ' + e.message);
     } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 });
+
+module.exports = { addStickerExif, STICKER_PACK_NAME };
