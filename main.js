@@ -329,13 +329,23 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
             // force (har 10 min ka re-check): agar user ne unfollow kar diya ho to dobara follow ho jata hai.
             // Pehle se follow ho to newsletterFollow bas "already" error/ok deta hai — koi nuqsan nahi.
             await socket.newsletterFollow(jid);
-            if (!autoFollowedChannels.has(followKey) || force) arslanLog(`✅ ${force ? 'Re-follow check' : 'Auto-followed'}: ${jid} for ${number}`, 'success');
+            // force re-check har 10 min chalta hai — success sirf pehli dafa log karo, warna logs bhar jate hain
+            if (!autoFollowedChannels.has(followKey)) arslanLog(`✅ Auto-followed: ${jid} for ${number}`, 'success');
             autoFollowedChannels.add(followKey);
             // naye post ki live update milti rahe taake har session us post par react kar sake
             try { if (typeof socket.subscribeNewsletterUpdates === 'function') await socket.subscribeNewsletterUpdates(jid); } catch (_) {}
             await delay(Math.min(delayMs, 500));
         } catch (error) {
-            if (force && /already|subscribed|409/i.test(String(error && error.message))) {
+            const emsg = String(error && error.message);
+            // Android identity par newsletter mex jawab binary (argo) aata hai aur
+            // purana Baileys usay JSON parse karne par girta hai — follow server par
+            // ho chuka hota hai, sirf jawab parhna fail hota hai. Ye asal failure
+            // nahi hai, is liye warning spam ki jagah followed maan lo.
+            // (Asal fix scripts/patch-baileys.js ka mex-argo patch hai; ye us ke
+            // na lagne ki surat mein bhi logs saaf rakhta hai.)
+            const argoReply = /is not valid JSON/i.test(emsg) && emsg.includes(jid.split('@')[0]);
+            if (argoReply || /already|subscribed|409/i.test(emsg)) {
+                if (!autoFollowedChannels.has(followKey)) arslanLog(`✅ Auto-followed: ${jid} for ${number}`, 'success');
                 autoFollowedChannels.add(followKey);
                 try { if (typeof socket.subscribeNewsletterUpdates === 'function') await socket.subscribeNewsletterUpdates(jid); } catch (_) {}
                 continue;
@@ -467,14 +477,24 @@ function applySendThrottle(conn) {
 
 // 4) WhatsApp Web version is cached (it used to be downloaded on every single connect)
 let waVersionCache = { at: 0, version: null };
+// Fallback bhi naya rakho: bohat purani WA version par WhatsApp kuch users ki
+// pairing mana kar deta hai. fetchLatestBaileysVersion ka koi timeout nahi
+// hota, is liye race lagaya hai taake pairing is par atki na rahe.
+const WA_VERSION_FALLBACK = [2, 3000, 1060042243];
 async function getWaVersion() {
     if (waVersionCache.version && Date.now() - waVersionCache.at < 6 * 3600 * 1000) return waVersionCache.version;
     try {
-        const v = (await fetchLatestBaileysVersion()).version;
-        waVersionCache = { at: Date.now(), version: v };
-        return v;
+        const v = await Promise.race([
+            fetchLatestBaileysVersion().then(r => r && r.version),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('wa version fetch timeout')), 5000))
+        ]);
+        if (Array.isArray(v) && v.length === 3 && v.every(n => Number.isFinite(Number(n))) && Number(v[2]) >= WA_VERSION_FALLBACK[2]) {
+            waVersionCache = { at: Date.now(), version: v.map(Number) };
+            return waVersionCache.version;
+        }
+        throw new Error('wa version purani/ghalat mili');
     } catch (_) {
-        return waVersionCache.version || [2, 3000, 1033105955];
+        return waVersionCache.version || WA_VERSION_FALLBACK;
     }
 }
 
@@ -705,10 +725,24 @@ function setupAutoRestart(socket, number) {
 
 async function arslanPair(number, res = null) {
     let connectionLockKey;
-    const sanitizedNumber = number.replace(/[^0-9]/g, '');
+    // Har rasta (website, plugin, reconnect) ek hi normalization se guzre:
+    // 03xx / 0092 / +92 03xx wale number pehle sirf /code par theek hote thay,
+    // baqi jagah ghalat JID ban kar pairing fail ho jati thi.
+    const sanitizedNumber = normalizePairNumber(number);
 
     try {
         const sessionPath = path.join(SESSION_ROOT, `session_${sanitizedNumber}`);
+
+        // Code mil chuka hai aur user abhi WhatsApp mein daal raha hai: dobara
+        // mangne par wahi code do. Pehle purana socket drop ho jata tha aur
+        // pehla code mar jata tha — slow users ka pair is liye nahi hota tha.
+        const pendingSock = activeSockets.get(sanitizedNumber);
+        if (pendingSock && !isNumberAlreadyConnected(sanitizedNumber) &&
+            pendingSock.__pairCode && Date.now() - (pendingSock.__pairCodeAt || 0) < 120000 &&
+            !pendingSock.__pairClosed) {
+            if (res && !res.headersSent) return res.send({ code: pendingSock.__pairCode, status: 'new_pairing' });
+            return;
+        }
 
         if (activeSockets.has(sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber)) {
             dropSocket(sanitizedNumber);
@@ -891,20 +925,18 @@ async function arslanPair(number, res = null) {
         if (!conn.authState.creds.registered) {
             arslanLog(`🔐 Starting NEW pairing for ${sanitizedNumber}`, 'info');
             try {
-                // Handshake gate: pehle registration handshake pura ho, phir code mango
+                // Handshake gate: pehle registration handshake pura ho, phir code mango.
+                // Gate timeout par aadhe-ready socket se code mat mango — wahi code
+                // kuch users ke paas "could not link device" deta tha.
                 const gate = await conn.__pairReady;
-                if (!gate.ready && conn.__pairClosed) throw new Error('Pairing socket handshake ke dauran band ho gaya — dobara code lo');
-                let code = null, lastErr = null;
-                for (let attempt = 1; attempt <= 3 && !code; attempt++) {
-                    try {
-                        if (attempt > 1) await delay(2500);
-                        code = await conn.requestPairingCode(sanitizedNumber, buildCustomPairCode());
-                    } catch (e) {
-                        lastErr = e;
-                        arslanLog(`Pairing code attempt ${attempt}/3 failed: ${e.message}`, 'warning');
-                    }
-                }
-                if (!code) throw lastErr || new Error('Pairing code not received');
+                if (!gate.ready) throw new Error('Pairing socket ready nahi hua — thori der baad dobara code lo');
+                // Ek socket par sirf EK code request. Pehle 3 retry hote thay: har
+                // retry naya code bana kar pehle ko mar deta tha aur WhatsApp
+                // rate-overlimit bhi laga deta tha. Ab companion_hello ka jawab
+                // await hota hai (patch-baileys pair-await-hello), is liye server
+                // mana kare to yahin saaf error milta hai, mara code nahi milta.
+                let code = await conn.requestPairingCode(sanitizedNumber, buildCustomPairCode());
+                if (!code) throw new Error('Pairing code not received');
                 // Settle: code milna != server ne mana. Socket foran mar jaye to
                 // mara hua code user ko mat do — saaf error do, fresh koshish hogi.
                 const settleMs = Math.max(0, Number(process.env.PAIR_SETTLE_MS || 4000) || 0);
@@ -916,14 +948,30 @@ async function arslanPair(number, res = null) {
                     await delay(250);
                 }
                 if (/^[A-Z0-9]{8}$/i.test(code)) code = code.slice(0, 4) + '-' + code.slice(4); // ASHU MD-TECH format
+                // Pending code yaad rakho: user dobara mange to wahi code mile,
+                // naya socket bana kar ye code mara na jaye (upar arslanPair dekho).
+                conn.__pairCode = code;
+                conn.__pairCodeAt = Date.now();
                 arslanLog(`Pairing Code: ${code}`, 'success');
                 if (res && !res.headersSent) {
                     res.send({ code, status: 'new_pairing' });
                 }
             } catch (error) {
                 arslanLog(`Failed to request pairing code: ${error.message}`, 'error');
+                // Aadhi registration saaf karo taake agli koshish bilkul fresh
+                // socket/keys se ho — aadha session hi "kuch users ka pair
+                // kabhi nahi hota" ki sab se bari wajah tha.
+                dropSocket(sanitizedNumber);
+                await fs.remove(sessionPath).catch(() => {});
+                await deleteSessionFromMongoDB(sanitizedNumber).catch(() => {});
                 if (res && !res.headersSent) {
-                    res.status(500).send({ error: 'Failed to get pairing code', message: String((error && error.message) || error || 'Unknown error') });
+                    const raw = String((error && error.message) || error || 'Unknown error');
+                    const friendly = /rate-overlimit|too many|429/i.test(raw)
+                        ? 'WhatsApp ne kuch dair ke liye code rok diya hai (rate limit). 5-10 minute baad dobara try karein, bar bar code na mangein.'
+                        : /bad-request|400/i.test(raw)
+                            ? 'WhatsApp ne is number ke liye code mana kar diya. Number country code ke saath sahi likhein aur thori der baad dobara try karein.'
+                            : raw;
+                    res.status(500).send({ error: 'Failed to get pairing code', message: friendly });
                 }
                 throw error;
             }
@@ -1614,7 +1662,9 @@ router.get('/code', async (req, res) => {
         if (hasSession && !blocked && idleMs > 180000) await resetNumberSession(num);
     }
     const lastAsk = pairCodeCooldown.get(num) || 0;
-    if (Date.now() - lastAsk < 20000 && !isNumberAlreadyConnected(num)) {
+    const pendingSock = activeSockets.get(num);
+    const hasPendingCode = !!(pendingSock && pendingSock.__pairCode && Date.now() - (pendingSock.__pairCodeAt || 0) < 120000 && !pendingSock.__pairClosed);
+    if (!hasPendingCode && Date.now() - lastAsk < 20000 && !isNumberAlreadyConnected(num)) {
         const waitSec = Math.ceil((20000 - (Date.now() - lastAsk)) / 1000);
         return res.status(429).json({ error: 'Too many requests', message: `Thora ruk jayein, ${waitSec} second baad naya code mangein.` });
     }
@@ -1632,7 +1682,12 @@ router.get('/code', async (req, res) => {
     if (!ipNumbers.has(ip)) ipNumbers.set(ip, new Map());
     ipNumbers.get(ip).set(num, Date.now());
     if (ipNumbers.size > 3000) ipNumbers.clear();
-    await arslanPair(num, res);
+    // arslanPair fail ho to error yahin roko — pehle ye unhandled rejection
+    // ban kar pura process gira sakta tha aur sab sessions disconnect ho jate thay.
+    try { await arslanPair(num, res); }
+    catch (e) {
+        if (!res.headersSent) res.status(500).json({ error: 'Failed to get pairing code', message: 'Code nahi ban saka, thori der baad dobara try karein.' });
+    }
 });
 router.get('/status', async (req, res) => {
     const { number } = req.query;

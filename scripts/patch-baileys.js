@@ -17,6 +17,17 @@
 //      'Android (Chrome)' server reject karta hai). Band: BAILEYS_PAIR_DISPLAY=0
 //   F) pair-ua-device — Android UA device 'Android' (stock hamesha 'Desktop').
 //      Band: BAILEYS_UA_DEVICE=0
+//   G) pair-await-hello — rc14 requestPairingCode companion_hello fire-and-
+//      forget bhejta hai: server mana kar de (bad-request / rate-overlimit)
+//      tab bhi code mil jata hai jo kabhi pair nahi hota. Upstream (7.2.x)
+//      ki tarah IQ ka jawab await karo, mana ho to error throw + creds.me
+//      rollback, taake mara hua code user ko na mile.
+//      Band: BAILEYS_PAIR_AWAIT_HELLO=0
+//   H) mex-argo — Android identity par newsletter (channel) mex ka jawab
+//      JSON nahi, binary (argo) aata hai; stock JSON.parse gir jata hai
+//      ("... is not valid JSON") halanke follow server par ho chuka hota
+//      hai. Binary jawab mein se channel JID nikaal kar wahi result do.
+//      Band: BAILEYS_MEX_ARGO=0
 //
 // Koi Safari/Mac/Web/dynamic identity experiment NAHI hai — fresh pairing
 // pure Android hai (lib/socket-identity.js). Pair code only, QR kabhi nahi
@@ -49,8 +60,10 @@ const GROUPS = [
     {
         id: 'ack-me', file: 'lib/Socket/messages-recv.js',
         // #2749: login se pehle aane wale notification ko ack karte waqt TypeError (creds.me undefined) na aaye
-        edits: [['buildAckStanza(node, errorCode, authState.creds.me.id)', 'buildAckStanza(node, errorCode, authState.creds.me?.id)']],
-        doneIf: s => s.includes('authState.creds.me?.id)')
+        edits: [['buildAckStanza(node, errorCode, authState.creds.me.id)', 'buildAckStanza(node, errorCode, authState.creds.me?.id) /* ashu-patch:ack-me */']],
+        // NOTE: sirf 'creds.me?.id' check karna ghalat tha — wo file mein aur
+        // jagah pehle se hai, is liye ye patch kabhi lagta hi nahi tha.
+        doneIf: s => s.includes('buildAckStanza(node, errorCode, authState.creds.me?.id)')
     },
     {
         id: 'linkcode-guard', file: 'lib/Socket/messages-recv.js',
@@ -132,6 +145,47 @@ const GROUPS = [
         ]],
         doneIf: s => /ashu-patch:pair-ua-device/.test(s),
         skip: () => process.env.BAILEYS_UA_DEVICE === '0'
+    },
+    {
+        id: 'pair-await-hello', file: 'lib/Socket/socket.js',
+        // G) companion_hello ka jawab await karo (query), sendNode nahi.
+        // Server mana kare to query throw karta hai; creds.me/pairingCode
+        // rollback karo warna agli connection aadhi registration se login
+        // karne ki koshish karti hai aur pairing hamesha fail hoti hai.
+        edits: [
+            [
+                "        ev.emit('creds.update', authState.creds);\n        await sendNode({",
+                "        ev.emit('creds.update', authState.creds);\n        try { /* ashu-patch:pair-await-hello */\n        await query({"
+            ],
+            [
+                "        });\n        return authState.creds.pairingCode;",
+                "        }, 20000);\n        } catch (err) {\n            authState.creds.me = undefined;\n            authState.creds.pairingCode = undefined;\n            ev.emit('creds.update', authState.creds);\n            throw err;\n        }\n        return authState.creds.pairingCode;"
+            ]
+        ],
+        doneIf: s => /ashu-patch:pair-await-hello/.test(s),
+        skip: () => process.env.BAILEYS_PAIR_AWAIT_HELLO === '0'
+    },
+    {
+        id: 'mex-argo', file: 'lib/Socket/mex.js',
+        // H) Android session par newsletter mex jawab binary (argo) hota hai.
+        // JSON.parse fail ho aur jawab mein channel JID saaf nazar aaye to
+        // mutation server par ho chuki hai — wahi JID result bana kar do,
+        // warna asal error hi throw karo (koi error chhupaya nahi jata:
+        // binary mein error ke alfaaz hon to bhi throw hota hai).
+        edits: [[
+            '        const data = JSON.parse(child.content.toString());',
+            `        let data;
+        try { data = JSON.parse(child.content.toString()); }
+        catch (e) { /* ashu-patch:mex-argo */
+            const raw = Buffer.isBuffer(child.content) ? child.content.toString('latin1') : String(child.content);
+            const m = raw.match(/120363\\d{12}@newsletter/) || raw.match(/120363\\d{12}/);
+            if (!m || !(dataPath || '').startsWith('xwa2_newsletter_') || /\\b(error|forbidden|unauthorized|invalid|not[_ ]found)\\b/i.test(raw)) throw e;
+            const jid = m[0].endsWith('@newsletter') ? m[0] : m[0] + '@newsletter';
+            data = { data: { [dataPath]: { id: jid } } };
+        }`
+        ]],
+        doneIf: s => /ashu-patch:mex-argo/.test(s),
+        skip: () => process.env.BAILEYS_MEX_ARGO === '0'
     }
 ];
 
