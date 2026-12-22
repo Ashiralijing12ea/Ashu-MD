@@ -209,7 +209,7 @@ async function imageFrom(m, mek) {
 
 cmd({
     pattern: 'ufpp',
-    alias: ['fullpp', 'fullprofile', 'setfullpp', 'nocroppp'],
+    alias: ['fulldp', 'fullpp', 'fullprofile', 'setfullpp', 'nocroppp'],
     desc: 'Apni profile photo bina crop kiye (poori photo) lagao',
     category: 'owner',
     react: '🖼️',
