@@ -995,7 +995,8 @@ async function arslanPair(number, res = null) {
                         : /bad-request|400/i.test(raw)
                             ? 'WhatsApp ne is number ke liye code mana kar diya. Number country code ke saath sahi likhein aur thori der baad dobara try karein.'
                             : raw;
-                    res.status(500).send({ error: 'Failed to get pairing code', message: friendly });
+                    error.friendly = friendly;
+                    if (!res.__noRetry) res.status(500).send({ error: friendly, message: friendly });
                 }
                 throw error;
             }
@@ -1698,10 +1699,24 @@ router.get('/code', async (req, res) => {
     if (ipNumbers.size > 3000) ipNumbers.clear();
     // arslanPair fail ho to error yahin roko — pehle ye unhandled rejection
     // ban kar pura process gira sakta tha aur sab sessions disconnect ho jate thay.
+    res.__noRetry = true;
     try { await arslanPair(num, res); }
     catch (e) {
-        pairCodeCooldown.delete(num); // fail ho jaye to user ko cooldown mein mat phansao
-        if (!res.headersSent) res.status(500).json({ error: 'Code nahi ban saka, dobara try karein.', message: 'Code nahi ban saka, dobara try karein.' });
+        const raw = String((e && e.message) || e || '');
+        if (!res.headersSent && !/rate-overlimit|too many|429/i.test(raw)) {
+            // Ek fresh koshish khud kar lo — user ko dobara button na dabana pare.
+            await delay(4000);
+            try { await arslanPair(num, res); }
+            catch (e2) {
+                pairCodeCooldown.delete(num);
+                const msg = (e2 && e2.friendly) || 'Code nahi ban saka, dobara try karein.';
+                if (!res.headersSent) res.status(500).json({ error: msg, message: msg });
+            }
+        } else {
+            pairCodeCooldown.delete(num); // fail ho jaye to user ko cooldown mein mat phansao
+            const msg = (e && e.friendly) || 'Code nahi ban saka, dobara try karein.';
+            if (!res.headersSent) res.status(500).json({ error: msg, message: msg });
+        }
     }
 });
 router.get('/status', async (req, res) => {
