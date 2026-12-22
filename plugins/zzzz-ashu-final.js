@@ -195,38 +195,86 @@ async function clearKeyPresent(conn) {
     } catch (_) { return false; }
 }
 
-async function clearEnsureKey(conn, mek) {
-    if (await clearKeyPresent(conn)) return true;
-    console.log('[CLEAR] app-state key missing — phone se key share trigger kar raha hoon');
-    const waitKey = new Promise((resolve) => {
-        const to = setTimeout(() => { try { conn.ev.off('creds.update', onCreds); } catch (_) {} resolve(false); }, 30000);
-        const onCreds = async (u) => {
-            if (u && u.myAppStateKeyId && await clearKeyPresent(conn)) {
-                clearTimeout(to);
-                try { conn.ev.off('creds.update', onCreds); } catch (_) {}
-                resolve(true);
-            }
-        };
-        try { conn.ev.on('creds.update', onCreds); } catch (_) { clearTimeout(to); resolve(false); }
+// v20: masked stage logging — panel logs mein bhi (global hook main.js se),
+// taake agli failure panel se parhi ja sake. Number/key kabhi poora nahi.
+const clearMaskJid = (jid) => {
+    const s = String(jid || '');
+    const [user, server] = s.split('@');
+    const digits = user.replace(/[^0-9]/g, '');
+    const masked = digits.length > 4 ? digits.slice(0, 2) + '••••' + digits.slice(-2) : '••••';
+    return masked + (server ? '@' + server : '');
+};
+function clearLog(stage, detail) {
+    const line = '[clear] stage=' + stage + (detail ? ' ' + detail : '');
+    console.log(line);
+    try { if (typeof global.__ashuPanelLog === 'function') global.__ashuPanelLog('info', line); } catch (_) {}
+}
+
+// v20: asal key recovery — phone ko APP_STATE_SYNC_KEY_REQUEST peer message
+// bhejo (whatsmeow wala tareeqa). Pehle sirf fetchMessageHistory trigger tha,
+// jo key share ki guarantee nahi deta — is liye key missing rehti thi aur
+// har .clear C2 par girta tha. Baileys ke sendPeerDataOperationMessage mein
+// khud TODO hai ke yehi peer message app-state key resync ke liye chahiye.
+async function clearRequestKey(conn) {
+    const creds = conn.authState && conn.authState.creds;
+    const id = creds && creds.myAppStateKeyId;
+    const meId = creds && creds.me && creds.me.id;
+    if (!id || !meId || typeof conn.relayMessage !== 'function') {
+        clearLog('key-request-skip', 'hasKeyId=' + !!id + ' hasMe=' + !!meId);
+        return false;
+    }
+    let type = 7; // ProtocolMessage.Type.APP_STATE_SYNC_KEY_REQUEST
+    try {
+        const { proto } = require('@whiskeysockets/baileys');
+        type = proto.Message.ProtocolMessage.Type.APP_STATE_SYNC_KEY_REQUEST;
+    } catch (_) {}
+    const meJid = String(meId).split(':')[0] + '@s.whatsapp.net';
+    await conn.relayMessage(meJid, {
+        protocolMessage: {
+            type,
+            appStateSyncKeyRequest: { keyIds: [{ keyId: Buffer.from(id, 'base64') }] }
+        }
+    }, {
+        additionalAttributes: { category: 'peer', push_priority: 'high_force' },
+        additionalNodes: [{ tag: 'meta', attrs: { appdata: 'default' } }]
     });
+    clearLog('key-request-sent', 'to=' + clearMaskJid(meJid));
+    return true;
+}
+
+async function clearEnsureKey(conn, mek) {
+    if (await clearKeyPresent(conn)) { clearLog('key-present'); return true; }
+    clearLog('key-missing', 'phone se key mangwa raha hoon');
+    try { await clearRequestKey(conn); }
+    catch (e) { clearLog('key-request-fail', 'err=' + String((e && e.message) || e).slice(0, 120)); }
     try {
         if (typeof conn.fetchMessageHistory === 'function') {
             await conn.fetchMessageHistory(1, mek.key, clearTs(mek.messageTimestamp) * 1000);
         }
-    } catch (e) { console.error('[CLEAR] key-share trigger fail: ' + String((e && e.message) || e).slice(0, 120)); }
-    // resync ki koshish bhi phone se app-state key mangwa sakti hai
-    try { if (typeof conn.resyncAppState === 'function') await conn.resyncAppState(['regular_high'], false); } catch (_) {}
-    const ok = await waitKey;
-    console.log('[CLEAR] app-state key ' + (ok ? 'mil gayi' : 'abhi bhi missing'));
-    return ok;
+    } catch (e) { clearLog('history-trigger-fail', 'err=' + String((e && e.message) || e).slice(0, 120)); }
+    // Key share aane par creds.update aata hai, magar wahi id dobara share
+    // ho to update mein myAppStateKeyId na bhi aaye — is liye poll karo.
+    // 45s tak, beech mein ek dafa key request dobara.
+    const deadline = Date.now() + 45000;
+    let resent = false;
+    while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 2000));
+        if (await clearKeyPresent(conn)) { clearLog('key-arrived'); return true; }
+        if (!resent && Date.now() > deadline - 25000) {
+            resent = true;
+            try { await clearRequestKey(conn); } catch (_) {}
+        }
+    }
+    clearLog('key-still-missing', '45s intezaar ke baad bhi key nahi mili');
+    return false;
 }
 
 async function clearResetSyncState(conn) {
     // Drifted regular_high state saaf karo taake agli sync snapshot laye.
     try {
         await conn.authState.keys.set({ 'app-state-sync-version': { regular_high: null } });
-        console.log('[CLEAR] regular_high sync state reset');
-    } catch (e) { console.error('[CLEAR] sync state reset fail: ' + String((e && e.message) || e).slice(0, 120)); }
+        clearLog('sync-state-reset');
+    } catch (e) { clearLog('sync-state-reset-fail', 'err=' + String((e && e.message) || e).slice(0, 120)); }
     if (typeof conn.resyncAppState === 'function') {
         try { await conn.resyncAppState(['regular_high'], false); } catch (_) {}
     }
@@ -259,18 +307,19 @@ cmd({
         // v19: pehle app-state key pakki karo (missing ho to phone se
         // key-share trigger), phir regular_high resync — key ke baghair
         // resync/patch dono 409 dete hain.
+        clearLog('start', 'jid=' + clearMaskJid(jid) + ' forms=' + forms.length);
         const keyOk = await clearEnsureKey(conn, mek);
         if (typeof conn.resyncAppState === 'function') {
-            try { await conn.resyncAppState(['regular_high'], false); }
-            catch (e) { console.error('[CLEAR] resync fail: ' + String((e && e.message) || e).slice(0, 120)); }
+            try { await conn.resyncAppState(['regular_high'], false); clearLog('resync-done', 'keyOk=' + keyOk); }
+            catch (e) { clearLog('resync-fail', 'err=' + String((e && e.message) || e).slice(0, 120)); }
         }
 
         const patchOnce = async (target) => {
             const { range, hasRecv } = clearRange(conn, mek, target, forms);
             if (!range.length) throw new Error('no last message for clear range');
-            console.log('[CLEAR] start jid=' + target + ' range=' + range.length +
-                ' hasRecv=' + hasRecv + ' head=' + range[0].key.id + '/' + range[0].messageTimestamp +
-                ' tail=' + range[range.length - 1].key.id + '/' + range[range.length - 1].messageTimestamp);
+            clearLog('patch-try', 'jid=' + clearMaskJid(target) + ' range=' + range.length +
+                ' hasRecv=' + hasRecv + ' headTs=' + range[0].messageTimestamp +
+                ' tailTs=' + range[range.length - 1].messageTimestamp);
             let timer;
             try {
                 await Promise.race([
@@ -278,7 +327,7 @@ cmd({
                     new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('clear timeout')), 45000); })
                 ]);
             } finally { clearTimeout(timer); }
-            console.log('[CLEAR] ok jid=' + target + ' range=' + range.length);
+            clearLog('patch-ok', 'jid=' + clearMaskJid(target) + ' range=' + range.length);
         };
 
         let lastErr = null, okCount = 0;
@@ -286,6 +335,8 @@ cmd({
             try { await patchOnce(target); okCount++; }
             catch (e) {
                 lastErr = e;
+                clearLog('patch-fail', 'jid=' + clearMaskJid(target) + ' status=' + ((e && (e.output && e.output.statusCode || e.statusCode)) || '?') +
+                    ' err=' + String((e && e.message) || e).slice(0, 140));
                 // 409/conflict = app-state version drift: resync karke ek retry
                 if (/409|conflict|not synchronized|app state key|missing/i.test(String((e && e.message) || e))) {
                     try {
@@ -302,10 +353,10 @@ cmd({
             // wahi nazar aata tha aur pasand nahi tha). Asal Clear Chat
             // sirf clearChat patch hai — na lage to saaf wajah batao.
             const keyStillMissing = !(await clearKeyPresent(conn));
-            console.error('[CLEAR] patch fail jid=' + jid + ' keyOk=' + keyOk + ' keyMissing=' + keyStillMissing +
+            clearLog('failed', 'jid=' + clearMaskJid(jid) + ' keyOk=' + keyOk + ' keyMissing=' + keyStillMissing +
                 ' err=' + String((lastErr && lastErr.message) || lastErr || '').slice(0, 160));
             if (keyStillMissing) {
-                return ctx.reply('❌ Chat clear nahi ho payi — WhatsApp sync key abhi nahi mili. Phone online rakho, WhatsApp khula rakho, phir 1 minute baad dobara *.clear* likho. Phir bhi na ho to ek dafa dobara pair karna parega, us ke baad ye masla nahi aayega.');
+                return ctx.reply('❌ Chat clear nahi ho payi — WhatsApp sync key phone se nahi mili. Phone online rakho, WhatsApp khula rakho, phir 1 minute baad dobara *.clear* likho. Agar phir bhi yehi aaye to ek dafa dobara pair karna parega — pairing ke waqt phone key bhej deta hai, us ke baad ye masla nahi aayega.');
             }
             throw lastErr || new Error('clear failed');
         }
@@ -316,7 +367,7 @@ cmd({
             : /not synchronized|409|conflict/i.test(msg) ? 'C2'
             : /timeout/i.test(msg) ? 'C3'
             : /connection closed/i.test(msg) ? 'C4' : 'C9';
-        console.error('[CLEAR] fail ' + code + ' jid=' + jid + ' ' + msg);
+        clearLog('error', 'code=' + code + ' jid=' + clearMaskJid(jid) + ' err=' + msg.slice(0, 160));
         try { await ctx.reply('❌ Chat clear nahi ho payi (' + code + '), dobara try karo.'); } catch (_) {}
     }
 });

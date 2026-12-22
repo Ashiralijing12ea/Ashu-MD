@@ -165,6 +165,8 @@ function addPanelLog(level, message) {
     panelLogs.push({ time: new Date().toISOString(), level, message: String(message).slice(0, 500) });
     if (panelLogs.length > PANEL_LOG_LIMIT) panelLogs.shift();
 }
+// v20: plugins (masalan .clear) masked stage logs panel mein bhej saken
+global.__ashuPanelLog = addPanelLog;
 
 function maskNumber(number) {
     const n = String(number || '').replace(/\\D/g, '');
