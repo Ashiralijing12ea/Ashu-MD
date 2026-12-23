@@ -44,13 +44,49 @@ function parseResults(html) {
         const dur = (b.match(/metadata[\s\S]{0,300}?(\d{1,2}:\d{2}(?::\d{2})?|\d+\s*min)/i) || [])[1] || '';
         seen.add(url);
         out.push({ title, url, thumb, duration: dur });
-        if (out.length >= 10) break;
+        if (out.length >= 30) break;
     }
     return out;
 }
 
-async function searchXnxx(query) {
-    const url = 'https://www.xnxx.com/search/' + encodeURIComponent(query);
+const STOP = new Set(['video','videos','sex','tiktok','viral','the','and','for','with','full','hd','new','hot','desi']);
+function termsOf(query) {
+    return String(query||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/)
+        .filter(t => t.length >= 3 && !STOP.has(t));
+}
+function scoreTitle(title, query) {
+    const terms = termsOf(query);
+    if (!terms.length) return 0;
+    const t = ' ' + String(title||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ') + ' ';
+    const words = t.trim().split(/\s+/);
+    let matched = 0;
+    for (const term of terms) {
+        // pakistan -> pakistani, india -> indian jaisi shaklein bhi match hon
+        if (words.some(w => w === term || (term.length>=4 && w.startsWith(term)) || (w.length>=4 && term.startsWith(w)))) matched++;
+    }
+    if (!matched) return 0;
+    let score = matched * 10;
+    if (matched === terms.length) score += 15;              // saare lafz mil gaye
+    if (t.includes(' ' + terms.join(' ') + ' ')) score += 20; // pura naam ek saath
+    return score;
+}
+// Sirf wohi result bhejo jo query se waqai match kare; random kabhi nahi.
+function pickBest(results, query) {
+    const terms = termsOf(query);
+    const need = terms.length > 1 ? Math.ceil(terms.length / 2) : 1;
+    const ranked = (results||[])
+        .filter(r => r && r.title && !BLOCKED.test(r.title))
+        .map(r => ({ r, score: scoreTitle(r.title, query) }))
+        .filter(x => x.score >= need * 10)
+        .sort((a,b) => b.score - a.score);
+    return ranked.length ? ranked[0].r : null;
+}
+
+async function searchPage(query, page) {
+    // XNXX search path mein lafz + se jurte hain; %20 se relevance kharab hoti hai.
+    const slug = termsOf(query).join('+') || encodeURIComponent(query);
+    const base = 'https://www.xnxx.com/search/' + slug;
+    const url = page > 0 ? base + '/' + page : base;
     const res = await withTimeout(fetch(url, {
         headers: {
             'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
@@ -61,6 +97,18 @@ async function searchXnxx(query) {
     if (!res.ok) throw new Error('XN_HTTP_' + res.status);
     return parseResults(await res.text());
 }
+
+async function searchXnxx(query) {
+    const settled = await Promise.allSettled([0,1].map(pg => searchPage(query, pg)));
+    const pool=[]; const seen=new Set(); let firstError=null;
+    for (const r of settled) {
+        if (r.status==='fulfilled') for (const i of r.value) if(!seen.has(i.url)){seen.add(i.url);pool.push(i);}
+        else if (!firstError) firstError=r.reason;
+    }
+    if (!pool.length && firstError) throw firstError;
+    return pool;
+}
+
 
 cmd({
     pattern: 'tc',
@@ -92,9 +140,8 @@ cmd({
     try {
         await ctx.reply(`🔞 *${query}* search kar raha hoon…`);
         const results = await searchXnxx(query);
-        // Title mein blocked lafz ho to woh result bhi chhor do.
-        const item = results.find(r => !BLOCKED.test(r.title));
-        if (!item) return ctx.reply('❌ Kuch nahi mila. Naam theek likh kar dobara try karo.');
+        const item = pickBest(results, query);
+        if (!item) return ctx.reply('❌ Is naam ki video nahi mili. Random video nahi bhej raha — naam theek likh kar ya doosra naam try karo.');
         const details =
             `🎵 📥 *TC VIDEO DETAILS* 🎵\n` +
             `📌 *Title:* ${item.title}\n` +
@@ -135,3 +182,5 @@ cmd({
 });
 
 console.log('[TC] .tc command loaded (owner-only, private chat, 18+)');
+
+module.exports = { scoreTitle, pickBest, termsOf, parseQuery };
