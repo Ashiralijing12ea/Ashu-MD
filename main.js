@@ -1823,7 +1823,7 @@ router.get('/code', async (req, res) => {
 // disconnect nahi kar sakta, aur admin token kabhi public nahi hota.
 const pairResetCooldown = new Map();   // number -> last reset ts
 const pairResetIpLog = new Map();      // ip -> [ts]
-router.post('/api/pair-reset', async (req, res) => {
+async function publicPairReset(req, res) {
     const raw = (req.body && req.body.number) || req.query.number;
     if (!raw) return res.status(400).json({ error: 'Number required', message: 'Number likhein.' });
     const num = normalizePairNumber(raw);
@@ -1875,7 +1875,8 @@ router.post('/api/pair-reset', async (req, res) => {
         arslanLog(`pair-reset failed for ${maskNumber(num)}: ${e.message}`, 'error');
         return res.status(500).json({ error: 'reset_failed', message: 'Reset nahi ho saka, thori der baad dobara try karein.' });
     }
-});
+}
+router.post('/api/pair-reset', publicPairReset);
 router.get('/status', async (req, res) => {
     const { number } = req.query;
     if (!number) {
@@ -1885,7 +1886,20 @@ router.get('/status', async (req, res) => {
     const s = getConnectionStatus(number);
     res.json({ number, isConnected: s.isConnected, connectionTime: s.connectionTime, uptime: `${s.uptime} seconds` });
 });
-router.get('/disconnect', requireAdmin, async (req, res) => {
+// Public website ka "Force new code" bina admin token ke /disconnect bulata hai.
+// Aisi request ko SAFE pair-reset do (connected number disconnect nahi hota);
+// sahi ADMIN_TOKEN ho to purana admin disconnect hi chalega.
+function disconnectOrPairReset(req, res, next) {
+    const token = String(process.env.ADMIN_TOKEN || '');
+    const sent = String(req.query.token || req.headers['x-admin-token'] || '');
+    if (token && sent === token) return next();
+    const json = res.json.bind(res);
+    // website "status: success" aur "error" field parhti hai
+    res.json = (body) => json(body.status === 'reset' ? { ...body, status: 'success' }
+        : { ...body, error: body.message || body.error });
+    return publicPairReset(req, res);
+}
+router.get('/disconnect', disconnectOrPairReset, requireAdmin, async (req, res) => {
     const { number } = req.query;
     if (!number) return res.status(400).json({ error: 'Number required' });
     const n = normalizePairNumber(number);
