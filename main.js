@@ -159,7 +159,7 @@ if (!global.__greetedNumbers) global.__greetedNumbers = new Set();
 
 // Bounded in-memory panel log buffer; never store credentials or message contents.
 const panelLogs = [];
-const PANEL_LOG_LIMIT = 300;
+const PANEL_LOG_LIMIT = 1000;
 const panelStartedAt = Date.now();
 
 function addPanelLog(level, message) {
@@ -724,7 +724,7 @@ function setupAutoRestart(socket, number) {
 
     socket.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { socket.__open = true; restartCounts.set(sanitizedNumber, 0); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
+        if (connection === 'open') { socket.__open = true; if (socket.__pairCode && socket.authState && socket.authState.creds && socket.authState.creds.registered) { arslanLog(`[pair] stage=linked number=${maskNumber(sanitizedNumber)} codeAgeSec=${Math.round((Date.now() - (socket.__pairCodeAt || Date.now())) / 1000)}`, 'success'); socket.__pairCode = null; } restartCounts.set(sanitizedNumber, 0); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
         if (connection !== 'close') return;
         socket.__open = false;
 
@@ -1062,6 +1062,7 @@ async function arslanPair(number, res = null) {
                 conn.__pairCodeAt = Date.now();
                 // Pairing code pura log mein kabhi nahi (panel logs se leak ho sakta hai)
                 arslanLog(`[pair] stage=code-issued number=${maskNumber(sanitizedNumber)} identity=${identity.identity} wa=${waVersion.join('.')} code=${code.slice(0, 2)}••••`, 'success');
+                setTimeout(() => { if (conn.__pairCode && !(conn.authState && conn.authState.creds && conn.authState.creds.registered)) arslanLog(`[pair] stage=no-link-yet number=${maskNumber(sanitizedNumber)} codeAgeSec=60 socketOpen=${!!conn.__open}`, 'warning'); }, 60000).unref?.();
                 if (res && !res.headersSent) {
                     res.send({ code, status: 'new_pairing' });
                 }
@@ -1494,9 +1495,11 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
 });
 
 router.get('/api/panel/logs', requirePanelAuth, (req, res) => {
-    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const limit = Math.min(300, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const pool = q ? panelLogs.filter(l => String(l.message || '').toLowerCase().includes(q)) : panelLogs;
     res.set('Cache-Control', 'no-store');
-    res.json({ logs: panelLogs.slice(-limit).reverse() });
+    res.json({ logs: pool.slice(-limit).reverse() });
 });
 
 // ---------- Pair website + SEO (Google: "᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽") ----------
