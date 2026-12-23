@@ -64,6 +64,7 @@ const { selectSocketIdentity, stampIdentity } = require('./lib/socket-identity')
 const { useSafeAuthState } = require('./lib/safe-auth-state');
 const authKeysPersist = require('./lib/auth-keys-persist');
 const sessionSafety = require('./lib/session-safety');
+const { socketRegistered, socketIsConnected, decidePairReset } = require('./lib/pair-state');
 const { sms } = require('./lib/msg');
 const {
     connectdb,
@@ -428,8 +429,12 @@ const getGroupAdmins = (participants) => {
 };
 
 function isNumberAlreadyConnected(number) {
-    const s = activeSockets.get(number.replace(/[^0-9]/g, ''));
-    return !!(s && s.user);
+    // v30: sirf socket.user kafi nahi — requestPairingCode code mangte hi
+    // creds.me set kar deta hai, is liye aadhi pairing bhi "already
+    // connected" ginni jati thi aur number phas jata tha. Asal connected =
+    // registered + connection open (lib/pair-state.js).
+    const s = activeSockets.get(String(number).replace(/[^0-9]/g, ''));
+    return socketIsConnected(s);
 }
 
 function dropSocket(n) {
@@ -719,8 +724,9 @@ function setupAutoRestart(socket, number) {
 
     socket.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect } = update;
-        if (connection === 'open') { restartCounts.set(sanitizedNumber, 0); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
+        if (connection === 'open') { socket.__open = true; restartCounts.set(sanitizedNumber, 0); blockedUntil.delete(sanitizedNumber); lastOpenAt.set(sanitizedNumber, Date.now()); return; }
         if (connection !== 'close') return;
+        socket.__open = false;
 
         const statusCode = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
         const errorMessage = lastDisconnect && lastDisconnect.error && lastDisconnect.error.message;
@@ -793,7 +799,19 @@ async function arslanPair(number, res = null) {
             return;
         }
 
-        if (activeSockets.has(sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber)) {
+        // v30: pending code expire ho gaya ho ya socket band ho chuka ho aur
+        // pairing adhoori (unregistered) ho to aadha session pura saaf karo,
+        // warna wahi aadhi entry har nayi koshish ko rokti rehti thi.
+        if (pendingSock && !socketRegistered(pendingSock) && pendingSock.__pairCode &&
+            (pendingSock.__pairClosed || Date.now() - (pendingSock.__pairCodeAt || 0) >= 600000)) {
+            await resetNumberSession(sanitizedNumber);
+        } else if (pendingSock && !socketRegistered(pendingSock) && !pendingSock.__pairCode && !pendingSock.__pairClosed &&
+            global[`arslan_lock_${sanitizedNumber}`]) {
+            // Code abhi ban raha hai (handshake chal raha hai) — socket mat
+            // girao, warna pehli koshish ka code mar jayega.
+            if (res && !res.headersSent) return res.json({ status: 'connection_in_progress' });
+            return;
+        } else if (activeSockets.has(sanitizedNumber) && !isNumberAlreadyConnected(sanitizedNumber)) {
             dropSocket(sanitizedNumber);
         }
 
@@ -900,10 +918,11 @@ async function arslanPair(number, res = null) {
         // code only). Us se pehle requestPairingCode creds.me set kar deta hai
         // aur Baileys login node bhej kar connection gira deta hai (428).
         conn.__pairClosed = false;
+        conn.__open = false;   // v30: connection.update 'open' par true hota hai
         // v12: close listener hamesha rakho — pehle gate ke qr par listener
         // hat jata tha, is liye socket marne ke baad bhi __pairClosed false
         // rehta tha aur mara hua pending code dobara mil sakta tha.
-        conn.ev.on('connection.update', (u) => { if (u && u.connection === 'close') conn.__pairClosed = true; });
+        conn.ev.on('connection.update', (u) => { if (!u) return; if (u.connection === 'open') conn.__open = true; else if (u.connection === 'close') { conn.__pairClosed = true; conn.__open = false; } });
         if (!conn.authState.creds.registered) {
             conn.__pairReady = new Promise((resolve) => {
                 const onUp = (u) => {
@@ -1796,6 +1815,67 @@ router.get('/code', async (req, res) => {
         }
     }
 });
+// v30: SAFE PUBLIC pair-reset ("Force new code" button ke liye).
+// Pehle frontend public tor par /disconnect bulata tha jo admin token ke
+// peeche hai, is liye "Reset failed: Unauthorized" aata tha. Ye endpoint
+// SIRF aadhi pairing (unregistered/stale) saaf karta hai. Kahin bhi asal
+// registered session mile to 409 — public rasta kisi ka connected number
+// disconnect nahi kar sakta, aur admin token kabhi public nahi hota.
+const pairResetCooldown = new Map();   // number -> last reset ts
+const pairResetIpLog = new Map();      // ip -> [ts]
+router.post('/api/pair-reset', async (req, res) => {
+    const raw = (req.body && req.body.number) || req.query.number;
+    if (!raw) return res.status(400).json({ error: 'Number required', message: 'Number likhein.' });
+    const num = normalizePairNumber(raw);
+    if (num.length < 8 || num.length > 15) return res.status(400).json({ error: 'Invalid number', message: 'Country code ke saath sahi number likhein.' });
+
+    // Rate limit: ek number par 15s mein ek reset, ek IP se minute mein 10.
+    const now = Date.now();
+    const lastReset = pairResetCooldown.get(num) || 0;
+    if (now - lastReset < 15000) {
+        const waitSec = Math.ceil((15000 - (now - lastReset)) / 1000);
+        return res.status(429).json({ error: 'rate_limit', message: `Thora ruk jayein, ${waitSec} second baad dobara try karein.` });
+    }
+    const ip = ipOf(req);
+    const ipHits = (pairResetIpLog.get(ip) || []).filter(t => now - t < 60000);
+    if (ipHits.length >= 10) return res.status(429).json({ error: 'rate_limit', message: 'Bohot zyada koshishein ho gayin, ek minute ruk kar try karein.' });
+    ipHits.push(now); pairResetIpLog.set(ip, ipHits);
+    if (pairResetIpLog.size > 3000) pairResetIpLog.clear();
+    pairResetCooldown.set(num, now);
+    if (pairResetCooldown.size > 2000) pairResetCooldown.clear();
+
+    if (global[`arslan_lock_${num}`]) {
+        return res.status(409).json({ status: 'connection_in_progress', message: 'Connection abhi chal raha hai, kuch second ruk kar dobara try karein.' });
+    }
+
+    try {
+        const sock = activeSockets.get(num);
+        let localRegistered = false;
+        try {
+            const creds = JSON.parse(fs.readFileSync(path.join(SESSION_ROOT, `session_${num}`, 'creds.json'), 'utf8'));
+            localRegistered = !!(creds && creds.registered);
+        } catch (_) { /* local creds nahi / parhe nahi gaye */ }
+        const mongoSession = await getSessionFromMongoDB(num).catch(() => null);
+        const decision = decidePairReset({
+            socketRegistered: socketRegistered(sock),
+            localRegistered,
+            mongoRegistered: !!(mongoSession && mongoSession.registered)
+        });
+        if (decision === 'registered') {
+            return res.status(409).json({
+                status: 'registered',
+                message: 'Ye number asal mein connected hai. Naya code chahiye to pehle WhatsApp > Settings > Linked Devices se is device ko unlink karein, phir code mangein.'
+            });
+        }
+        await resetNumberSession(num);
+        pairCodeCooldown.delete(num);
+        arslanLog(`[pair] stage=pair-reset number=${maskNumber(num)}`, 'info');
+        return res.json({ status: 'reset', message: 'Purani aadhi entry saaf ho gayi. Ab naya pair code mangein.' });
+    } catch (e) {
+        arslanLog(`pair-reset failed for ${maskNumber(num)}: ${e.message}`, 'error');
+        return res.status(500).json({ error: 'reset_failed', message: 'Reset nahi ho saka, thori der baad dobara try karein.' });
+    }
+});
 router.get('/status', async (req, res) => {
     const { number } = req.query;
     if (!number) {
@@ -1808,13 +1888,14 @@ router.get('/status', async (req, res) => {
 router.get('/disconnect', requireAdmin, async (req, res) => {
     const { number } = req.query;
     if (!number) return res.status(400).json({ error: 'Number required' });
-    const n = number.replace(/[^0-9]/g, '');
-    if (!activeSockets.has(n)) return res.status(404).json({ error: 'Not found' });
+    const n = normalizePairNumber(number);
+    const hasSaved = fs.existsSync(path.join(SESSION_ROOT, `session_${n}`, 'creds.json'));
+    if (!activeSockets.has(n) && !hasSaved && !reconnectTimers.has(n)) return res.status(404).json({ error: 'Not found' });
     try {
-        const socket = activeSockets.get(n);
-        await socket.ws.close(); socket.ev.removeAllListeners();
-        activeSockets.delete(n); socketCreationTime.delete(n);
-        await removeNumberFromMongoDB(n); await deleteSessionFromMongoDB(n);
+        // v30: sirf socket/Mongo nahi — local session folder aur reconnect
+        // timer bhi saaf (resetNumberSession ye sab karta hai), warna mara
+        // session watchdog se wapas aa jata tha.
+        await resetNumberSession(n);
         res.json({ status: 'success', message: 'Disconnected' });
     } catch (e) { res.status(500).json({ error: 'Failed to disconnect' }); }
 });

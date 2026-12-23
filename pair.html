@@ -60,6 +60,7 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
     <div class="hint">Bina + ke likhein. Misal: Pakistan 92300xxxxxxx</div>
     <div id="srvBox" style="display:none;margin-top:12px"><label for="srv">🖥️ Server</label><select id="srv"></select></div>
     <button id="go">Get Pair Code</button>
+    <button class="ghost" id="force" type="button">Force new code (purani entry saaf karo)</button>
     <div id="msg"></div>
     <div id="out">
       <div class="hint">Aapka pairing code</div>
@@ -123,6 +124,16 @@ footer{text-align:center;color:var(--mut);font-size:13px;margin-top:26px}
       else if(j.status==='connection_in_progress'){say('⏳ Connection chal raha hai, thori der baad dobara try karein.')}
       else{say('❌ '+(j.message||j.error||'Code nahi ban saka, dobara try karein.'),'err')}
     }).catch(function(){say('❌ Network masla, dobara try karein.','err')}).then(function(){go.disabled=false});
+  };
+  $('force').onclick=function(){
+    var n=$('num').value.replace(/\D/g,'');
+    if(n.length<8||n.length>15){say('❌ Sahi number likhein (country code ke saath).','err');return}
+    var btn=$('force'); btn.disabled=true; say('⏳ Purani entry saaf ho rahi hai…');
+    fetch('/api/pair-reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:n})})
+      .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})})
+      .then(function(x){var j=x.j||{};say((x.ok?'✅ ':'❌ ')+(j.message||j.error||'Reset nahi ho saka.'),x.ok?'ok':'err')})
+      .catch(function(){say('❌ Network masla, dobara try karein.','err')})
+      .then(function(){btn.disabled=false});
   };
   $('copy').onclick=function(){
     var t=$('code').textContent;
