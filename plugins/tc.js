@@ -73,7 +73,7 @@ function scoreTitle(title, query) {
 // Sirf wohi result bhejo jo query se waqai match kare; random kabhi nahi.
 function pickBest(results, query) {
     const terms = termsOf(query);
-    const need = terms.length > 1 ? Math.ceil(terms.length / 2) : 1;
+    const need = terms.length; // exact: jo naam likha, us ke saare lafz title mein lazmi
     const ranked = (results||[])
         .filter(r => r && r.title && !BLOCKED.test(r.title))
         .map(r => ({ r, score: scoreTitle(r.title, query) }))
@@ -141,7 +141,7 @@ cmd({
         await ctx.reply(`🔞 *${query}* search kar raha hoon…`);
         const results = await searchXnxx(query);
         const item = pickBest(results, query);
-        if (!item) return ctx.reply('❌ Is naam ki video nahi mili. Random video nahi bhej raha — naam theek likh kar ya doosra naam try karo.');
+        if (!item) return ctx.reply('❌ Is naam ki video nahi mili. Jo naam likho ge usi naam ki video aayegi, random nahi — naam theek likh kar dobara try karo.');
         const details =
             `🎵 📥 *TC VIDEO DETAILS* 🎵\n` +
             `📌 *Title:* ${item.title}\n` +
