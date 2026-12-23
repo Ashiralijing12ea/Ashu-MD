@@ -54,6 +54,27 @@ function termsOf(query) {
     return String(query||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/)
         .filter(t => t.length >= 3 && !STOP.has(t));
 }
+function wordsOf(s) {
+    return decodeEntities(s).toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(Boolean);
+}
+function wordMatch(word, term) {
+    return word === term || (term.length>=4 && word.startsWith(term)) || (word.length>=4 && term.startsWith(word));
+}
+// Multi-word naam: lafz title mein SAATH SAATH (adjacent) hon, ya jura hua
+// naam (misswow) title/URL slug mein ho. Bikhre hue lafz (miss ... wow)
+// match NAHI hain — woh kisi aur ki video hoti hai.
+function exactPhraseMatch(title, url, query) {
+    const phrase = wordsOf(query).filter(w => !STOP.has(w));
+    if (phrase.length < 2) return false;
+    const words = wordsOf(title);
+    for (let i = 0; i + phrase.length <= words.length; i++) {
+        if (phrase.every((term, j) => wordMatch(words[i+j], term))) return true;
+    }
+    const joined = phrase.join('');
+    if (words.join('').includes(joined)) return true;
+    const slug = String(url||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+    return slug.includes(joined);
+}
 function scoreTitle(title, query) {
     const terms = termsOf(query);
     if (!terms.length) return 0;
@@ -71,13 +92,16 @@ function scoreTitle(title, query) {
     return score;
 }
 // Sirf wohi result bhejo jo query se waqai match kare; random kabhi nahi.
+// Ek lafz: woh lafz (ya us ki shakal, pakistan/pakistani) title mein lazmi.
+// Do+ lafz: pura naam ek saath (exact phrase) lazmi, bikhre lafz nahi chalenge.
 function pickBest(results, query) {
     const terms = termsOf(query);
-    const need = terms.length; // exact: jo naam likha, us ke saare lafz title mein lazmi
+    const multi = wordsOf(query).filter(w => !STOP.has(w)).length >= 2;
     const ranked = (results||[])
         .filter(r => r && r.title && !BLOCKED.test(r.title))
-        .map(r => ({ r, score: scoreTitle(r.title, query) }))
-        .filter(x => x.score >= need * 10)
+        .filter(r => multi ? exactPhraseMatch(r.title, r.url, query)
+                           : scoreTitle(r.title, query) >= Math.max(terms.length,1) * 10)
+        .map(r => ({ r, score: scoreTitle(r.title, query) + (multi ? 50 : 0) }))
         .sort((a,b) => b.score - a.score);
     return ranked.length ? ranked[0].r : null;
 }
@@ -99,7 +123,14 @@ async function searchPage(query, page) {
 }
 
 async function searchXnxx(query) {
-    const settled = await Promise.allSettled([0,1].map(pg => searchPage(query, pg)));
+    // Naam ki shaklein: asal naam + jura hua naam (miss wow -> misswow),
+    // taake exact phrase wali video mil sake.
+    const phrase = wordsOf(query).filter(w => !STOP.has(w));
+    const variants = [query];
+    if (phrase.length >= 2) variants.push(phrase.join(''));
+    const jobs = [];
+    for (const v of variants) for (const pg of [0,1]) jobs.push(searchPage(v, pg));
+    const settled = await Promise.allSettled(jobs);
     const pool=[]; const seen=new Set(); let firstError=null;
     for (const r of settled) {
         if (r.status==='fulfilled') for (const i of r.value) if(!seen.has(i.url)){seen.add(i.url);pool.push(i);}
@@ -141,7 +172,7 @@ cmd({
         await ctx.reply(`🔞 *${query}* search kar raha hoon…`);
         const results = await searchXnxx(query);
         const item = pickBest(results, query);
-        if (!item) return ctx.reply('❌ Is naam ki video nahi mili. Jo naam likho ge usi naam ki video aayegi, random nahi — naam theek likh kar dobara try karo.');
+        if (!item) return ctx.reply('❌ Is naam ki video nahi mili. Jo naam likho ge bilkul usi naam ki video aayegi, random nahi bhej raha — naam theek likh kar dobara try karo.');
         const details =
             `🎵 📥 *TC VIDEO DETAILS* 🎵\n` +
             `📌 *Title:* ${item.title}\n` +
@@ -183,4 +214,4 @@ cmd({
 
 console.log('[TC] .tc command loaded (owner-only, private chat, 18+)');
 
-module.exports = { scoreTitle, pickBest, termsOf, parseQuery };
+module.exports = { scoreTitle, pickBest, termsOf, parseQuery, exactPhraseMatch };
