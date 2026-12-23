@@ -278,6 +278,7 @@ global.activeSockets = activeSockets;
 
 const socketCreationTime = new Map();
 const autoFollowedChannels = new Set();
+const autoFollowWarned = new Set();
 
 // ===========================================================
 // AUTO-FOLLOW
@@ -381,14 +382,17 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
             // nahi hai, is liye warning spam ki jagah followed maan lo.
             // (Asal fix scripts/patch-baileys.js ka mex-argo patch hai; ye us ke
             // na lagne ki surat mein bhi logs saaf rakhta hai.)
-            const argoReply = /is not valid JSON/i.test(emsg) && emsg.includes(jid.split('@')[0].slice(0, 10));
+            // Node JSON error snippet sirf 10 chars ka hota hai (":12036340") —
+// is liye channel ID ke pehle 8 digit hi message mein aate hain, 10 nahi.
+            const argoReply = /is not valid JSON/i.test(emsg) && emsg.includes(jid.split('@')[0].slice(0, 8));
             if (argoReply || /already|subscribed|409/i.test(emsg)) {
                 if (!autoFollowedChannels.has(followKey)) arslanLog(`✅ Auto-followed: ${jid} for ${number}`, 'success');
                 autoFollowedChannels.add(followKey);
                 try { if (typeof socket.subscribeNewsletterUpdates === 'function') await socket.subscribeNewsletterUpdates(jid); } catch (_) {}
                 continue;
             }
-            arslanLog(`Auto-follow failed for ${jid}: ${error.message}`, 'warning');
+            // Ek hi failure bar bar log na ho — restart/force re-check par spam band.
+            if (!autoFollowWarned.has(followKey)) { autoFollowWarned.add(followKey); arslanLog(`Auto-follow failed for ${jid}: ${error.message}`, 'warning'); }
         }
     }
 }

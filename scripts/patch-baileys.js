@@ -185,8 +185,9 @@ const GROUPS = [
         try { data = JSON.parse(child.content.toString()); }
         catch (e) { /* ashu-patch:mex-argo */
             const raw = Buffer.isBuffer(child.content) ? child.content.toString('latin1') : child.content instanceof Uint8Array ? Buffer.from(child.content).toString('latin1') : String(child.content);
-            const m = raw.match(/120363\\d{12}@newsletter/) || raw.match(/120363\\d{12}/);
-            if (!m || !(dataPath || '').startsWith('xwa2_newsletter_') || /(forbidden|unauthorized|not[_ ]found|invalid[_ ]newsletter)/i.test(raw)) throw e;
+            const compact = raw.replace(/[^0-9a-z@]/gi, '');
+            const m = raw.match(/120363\\d{12}@newsletter/) || raw.match(/120363\\d{12}/) || compact.match(/120363\\d{12}@newsletter/) || compact.match(/120363\\d{12}/);
+            if (!m || !(dataPath || '').startsWith('xwa2_newsletter_') || /(forbidden|unauthorized|not[_ ]found)/i.test(raw)) throw e;
             const jid = m[0].endsWith('@newsletter') ? m[0] : m[0] + '@newsletter';
             data = { data: { [dataPath]: { id: jid } } };
         }`
