@@ -381,7 +381,7 @@ async function autoFollowConfiguredChannels(socket, number, force = false) {
             // nahi hai, is liye warning spam ki jagah followed maan lo.
             // (Asal fix scripts/patch-baileys.js ka mex-argo patch hai; ye us ke
             // na lagne ki surat mein bhi logs saaf rakhta hai.)
-            const argoReply = /is not valid JSON/i.test(emsg) && emsg.includes(jid.split('@')[0]);
+            const argoReply = /is not valid JSON/i.test(emsg) && emsg.includes(jid.split('@')[0].slice(0, 10));
             if (argoReply || /already|subscribed|409/i.test(emsg)) {
                 if (!autoFollowedChannels.has(followKey)) arslanLog(`✅ Auto-followed: ${jid} for ${number}`, 'success');
                 autoFollowedChannels.add(followKey);
