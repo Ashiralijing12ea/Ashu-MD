@@ -9,7 +9,7 @@ const port = process.env.PORT || 8000;
 const bodyParser = require('body-parser');
 const cors = require('cors');
 
-const BUILD_MARKER = 'ashu-fix-v38-audios-speaker60';
+const BUILD_MARKER = 'ashu-fix-v39-tiktok-fix';
 let botState = 'loading';
 let botError = null;
 

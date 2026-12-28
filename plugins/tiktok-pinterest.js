@@ -16,6 +16,29 @@ const isTikTok = (u) => /^https?:\/\/([a-z0-9-]+\.)*(tiktok\.com|tiktokv\.com)\/
 const isPinterest = (u) => /^https?:\/\/([a-z0-9-]+\.)*(pinterest\.[a-z.]+|pin\.it)\//i.test(u);
 
 // ───────────────────────── TIKTOK ─────────────────────────
+// v39: photo/slideshow post par yt-dlp fail hota tha (video hi nahi hoti).
+// Pehle tikwm API: video ho to mp4, photo post ho to saari photos.
+// tikwm fail ho to purana yt-dlp rasta.
+async function tikwm(url) {
+    const res = await axios.get('https://www.tikwm.com/api/', {
+        params: { url, hd: 1 },
+        headers: { 'User-Agent': UA },
+        timeout: 30000, validateStatus: s => s >= 200 && s < 400
+    });
+    const data = res.data && res.data.data;
+    if (!data || res.data.code !== 0) throw new Error('TIKWM_NO_DATA: ' + ((res.data && res.data.msg) || 'empty'));
+    return data;
+}
+async function fetchBuffer(link, maxBytes) {
+    const res = await axios.get(link, {
+        responseType: 'arraybuffer', timeout: 60000, maxRedirects: 8,
+        maxContentLength: maxBytes, maxBodyLength: maxBytes,
+        headers: { 'User-Agent': UA, Referer: 'https://www.tiktok.com/' }
+    });
+    const buf = Buffer.from(res.data);
+    if (buf.length < 5000) throw new Error('TOO_SMALL');
+    return buf;
+}
 cmd({
     pattern: 'tiktok',
     alias: ['tt', 'tiktokdl', 'ttdl'],
@@ -31,20 +54,40 @@ cmd({
             return reply('*TIKTOK VIDEO DOWNLOAD KARNI HAI? 🎵*\n\nLink copy karo aur likho:\n*.tiktok <TikTok link>*\n\nYa kisi link wale message par reply karke *.tiktok* likho.');
         }
         await conn.sendMessage(from, { react: { text: '⏳', key: mek.key } }).catch(() => {});
-        const local = await mediaDl.downloadAnyVideo(url);
-        await conn.sendMessage(from, {
-            video: local.buffer,
-            mimetype: 'video/mp4',
-            caption: '*🎵 TIKTOK VIDEO 🎵*\n*👑 BY :❯ ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ 👑*'
-        }, { quoted: mek });
+        const caption = '*🎵 TIKTOK 🎵*\n*👑 BY :❯ ᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ 👑*';
+        let sent = false, stageErr = null;
+        try {
+            const data = await tikwm(url);
+            const images = Array.isArray(data.images) ? data.images.filter(Boolean) : [];
+            if (images.length && !Number(data.duration)) {
+                // Photo/slideshow post — saari photos bhejo
+                for (let i = 0; i < Math.min(images.length, 10); i++) {
+                    const buf = await fetchBuffer(images[i], 20 * 1024 * 1024);
+                    await conn.sendMessage(from, { image: buf, caption: i === 0 ? caption : undefined }, { quoted: mek });
+                }
+                sent = true;
+            } else {
+                const play = data.hdplay || data.play;
+                if (!play) throw new Error('TIKWM_NO_PLAY');
+                const buf = await fetchBuffer(play, 64 * 1024 * 1024);
+                await conn.sendMessage(from, { video: buf, mimetype: 'video/mp4', caption }, { quoted: mek });
+                sent = true;
+            }
+        } catch (e) {
+            stageErr = e;
+            console.warn('[TIKTOK] tikwm failed, trying yt-dlp:', e.message);
+        }
+        if (!sent) {
+            const local = await mediaDl.downloadAnyVideo(url).catch(e => { e.message = 'yt-dlp: ' + e.message + ' | tikwm: ' + (stageErr && stageErr.message); throw e; });
+            await conn.sendMessage(from, { video: local.buffer, mimetype: 'video/mp4', caption }, { quoted: mek });
+        }
         await conn.sendMessage(from, { react: { text: '✅', key: mek.key } }).catch(() => {});
     } catch (e) {
         console.warn('[TIKTOK]', e.message, e.details || '');
-        const tooBig = /TOO_BIG|max-filesize/i.test(String(e.message) + JSON.stringify(e.details || ''));
-        const why = mediaDl.explainError(e);
+        const tooBig = /TOO_BIG|max-filesize|maxContentLength/i.test(String(e.message) + JSON.stringify(e.details || ''));
         await reply(tooBig
             ? '❌ Video bohat bari hai, WhatsApp par nahi bheji ja sakti.'
-            : '❌ TikTok video download nahi ho saki.\nLink public hona chahiye (private ya photo-slideshow post nahi chalta).' + (why ? '\n\n💡 ' + why : ' Thori der baad dobara try karo.'));
+            : '❌ TikTok download nahi ho saka. Link public hona chahiye.\n💡 Wajah: ' + String(e.message || 'unknown').slice(0, 160));
     }
 });
 
