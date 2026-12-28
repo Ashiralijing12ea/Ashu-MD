@@ -11,26 +11,6 @@ function extractLink(text) {
     return null;
 }
 
-// JID ke neeche ek "Copy JID" button — WhatsApp ka native "cta_copy" button (support sab clients mein
-// guarantee nahi, isliye ye sirf BONUS hai; asli copy hamesha upar wale ```code block``` se bhi ho
-// jata hai, jise WhatsApp mein tap/long-press karke copy kiya ja sakta hai).
-async function sendWithCopyButton(conn, mek, from, body, jidToCopy) {
-    try {
-        const baileys = require('@whiskeysockets/baileys');
-        const { proto, generateWAMessageFromContent } = baileys;
-        const IM = proto.Message.InteractiveMessage;
-        const interactive = IM.create({
-            body: IM.Body.create({ text: body }),
-            nativeFlowMessage: IM.NativeFlowMessage.fromObject({
-                buttons: [{ name: 'cta_copy', buttonParamsJson: JSON.stringify({ display_text: '📋 Copy JID', id: 'copy_jid', copy_code: jidToCopy }) }]
-            })
-        });
-        const msg = generateWAMessageFromContent(from, { viewOnceMessage: { message: { messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 }, interactiveMessage: interactive } } }, { quoted: mek, userJid: conn.user && conn.user.id });
-        await conn.relayMessage(from, msg.message, { messageId: msg.key.id });
-        return true;
-    } catch (e) { return false; }
-}
-
 cmd({
     pattern: 'jid',
     alias: ['getjid', 'chatid', 'groupid'],
@@ -67,10 +47,12 @@ cmd({
             label = isGroup ? 'This Group' : 'This Chat';
         }
 
-        // FIX: pehle "Copy JID" interactive button bheja jata tha — WhatsApp us message ko aksar dikhata hi nahi
-        // (send "success" ho jata hai par chat mein kuch nahi aata). Ab seedha text — hamesha dikhta hai.
-        const body = `🆔 *${label} JID*\n\n\`\`\`${jid}\`\`\`\n\n_Tap/long-press karke copy karo._`;
+        // Pehle info text (hamesha dikhta hai), phir neeche "📋 JID Copy" button
+        // (lib/jid-copy.js — menu wala biz-node tareeqa; purani koshish mein biz node
+        // nahi tha is liye button wala message dikhta hi nahi tha).
+        const body = `🆔 *${label} JID*\n\n\`\`\`${jid}\`\`\`\n\n_Neeche wale button se sirf JID copy ho jayega._`;
         await conn.sendMessage(from, { text: body }, { quoted: mek });
+        await require('../lib/jid-copy').sendJidCopyButton(conn, from, mek, jid);
     } catch (e) {
         return reply('❌ JID nikalne mein error: ' + e.message);
     }

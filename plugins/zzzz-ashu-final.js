@@ -637,7 +637,8 @@ cmd({
                 if (alt && String(alt).endsWith('@s.whatsapp.net')) jid = alt;
             }
         }
-        await conn.sendMessage(from, { text: `🆔 *JID* (${label})\n\n\`\`\`${jid}\`\`\`\n\n_Tap/long-press karke copy karo._` }, { quoted: mek });
+        await conn.sendMessage(from, { text: `🆔 *JID* (${label})\n\n\`\`\`${jid}\`\`\`\n\n_Neeche wale button se sirf JID copy ho jayega._` }, { quoted: mek });
+        await require('../lib/jid-copy').sendJidCopyButton(conn, from, mek, jid);
     } catch (e) {
         console.error('[JID]', e && e.message);
         await ctx.reply('❌ JID nikalne mein error: ' + e.message);

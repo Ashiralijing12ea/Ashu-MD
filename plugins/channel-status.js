@@ -332,7 +332,7 @@ cmd({
             metadata = await conn.newsletterMetadata('jid', jid).catch(() => null);
         }
 
-        return ctx.reply([
+        await ctx.reply([
             '📊 *CHANNEL INFO*',
             '',
             `🆔 JID: \`${jid}\``,
@@ -343,6 +343,8 @@ cmd({
             '💡 *Channel Status* WhatsApp feature hai jo 24hr temporary updates allow karta hai.',
             `✅ Ye bot usse use karta hai \`${config.PREFIX}channelstatus\` command se.`
         ].join('\n'));
+        await require('../lib/jid-copy').sendJidCopyButton(conn, ctx.from || m.chat, mek, jid);
+        return;
     } catch (e) {
         return ctx.reply('❌ Channel info fail: ' + e.message);
     }
