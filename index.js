@@ -9,7 +9,7 @@ const port = process.env.PORT || 8000;
 const bodyParser = require('body-parser');
 const cors = require('cors');
 
-const BUILD_MARKER = 'ashu-fix-v40-jid-copy-button';
+const BUILD_MARKER = 'ashu-fix-v41-csong-channel-plain';
 let botState = 'loading';
 let botError = null;
 

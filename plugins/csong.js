@@ -4,6 +4,10 @@
 // Owner-only hai taake koi bhi channel par spam na kar sake.
 // Syntax: .csong <channelJID> <song name>  (JID: 120363...@newsletter ya sirf digits)
 // JID na do to env CSONG_CHANNEL_JID (purana CVIDEO_CHANNEL_JID bhi chalega), warna config.CHANNEL_LINK wala main channel.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
 const yts = require('yt-search');
 const { cmd } = require('../arslan');
 const config = require('../config');
@@ -31,6 +35,32 @@ async function findVideo(query) {
     }
     const found = await withTimeout(mediaDl.searchYouTube(query), SEARCH_TIMEOUT_MS, 'SEARCH_TIMEOUT');
     return (found && found[0]) || null;
+}
+
+// Channel (newsletter) mein aam audio file (m4a/mp3, ptt:false) WhatsApp
+// support nahi karta — post "Update WhatsApp" wali unsupported shakal mein
+// aati hai. Channel mein sirf voice note (ogg opus, ptt:true) chalta hai,
+// is liye gana pehle opus voice note mein badlo.
+function toVoiceNote(buffer, ext) {
+    return new Promise((resolve) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csong-'));
+        const input = path.join(dir, 'in.' + (ext || 'mp3'));
+        const out = path.join(dir, 'out.ogg');
+        const done = (buf) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} resolve(buf); };
+        try { fs.writeFileSync(input, buffer); } catch (_) { return done(null); }
+        let ff = 'ffmpeg';
+        try { ff = mediaDl.ffmpegLocation(); } catch (_) {}
+        const p = spawn(ff, ['-hide_banner', '-y', '-i', input, '-vn', '-map', '0:a:0',
+            '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1', out], { stdio: 'ignore' });
+        const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch (_) {} }, 5 * 60 * 1000);
+        p.on('error', () => { clearTimeout(timer); done(null); });
+        p.on('close', (code) => {
+            clearTimeout(timer);
+            if (code !== 0) return done(null);
+            try { const buf = fs.readFileSync(out); done(buf.length > 5000 ? buf : null); }
+            catch (_) { done(null); }
+        });
+    });
 }
 
 async function channelJid(conn) {
@@ -94,13 +124,27 @@ cmd({
         const mimeMap = { mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', opus: 'audio/ogg; codecs=opus', ogg: 'audio/ogg', webm: 'audio/webm', mkv: 'audio/mp4' };
         const finalTitle = String(vid.title || 'ASHU MD-Song').replace(/[\\/:*?"<>|]/g, '').slice(0, 100) || 'ASHU MD-Song';
 
+        // Channel ke liye voice note shakal; naam pehle plain text mein
+        // (audio par caption channel mein nahi chalta).
+        const voice = await toVoiceNote(buffer, ext);
         try {
-            await conn.sendMessage(jid, {
-                audio: buffer,
-                mimetype: mimeMap[ext] || 'audio/mpeg',
-                fileName: `${finalTitle}.${ext}`,
-                ptt: false
-            });
+            if (voice) {
+                await conn.sendMessage(jid, { text: `🎵 ${vid.title}` }).catch(() => {});
+                await conn.sendMessage(jid, {
+                    audio: voice,
+                    mimetype: 'audio/ogg; codecs=opus',
+                    ptt: true
+                });
+            } else {
+                // ffmpeg fail — purana rasta aakhri koshish ke tor par
+                console.error('[CSONG] voice-note convert fail, plain audio bhej raha hoon');
+                await conn.sendMessage(jid, {
+                    audio: buffer,
+                    mimetype: mimeMap[ext] || 'audio/mpeg',
+                    fileName: `${finalTitle}.${ext}`,
+                    ptt: false
+                });
+            }
         } catch (e) {
             console.error('[CSONG] channel send fail:', e.message);
             return ctx.reply('❌ Channel mein post fail ho gaya: ' + e.message + '\n💡 Check karo ke paired number us channel ka ADMIN/OWNER hai.');
