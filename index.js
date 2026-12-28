@@ -9,7 +9,7 @@ const port = process.env.PORT || 8000;
 const bodyParser = require('body-parser');
 const cors = require('cors');
 
-const BUILD_MARKER = 'ashu-fix-v35-audios-60s';
+const BUILD_MARKER = 'ashu-fix-v36-audios-full60';
 let botState = 'loading';
 let botError = null;
 

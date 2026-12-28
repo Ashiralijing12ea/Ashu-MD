@@ -92,32 +92,38 @@ function addStickerExif(webp) {
 
 const MAX_BYTES = 60 * 1024 * 1024;
 const STICKER_MAX = 500 * 1024; // WhatsApp animated sticker limit ke andar
-const SOUND_MAX_SECONDS = 60; // awaaz 60 second tak
-// Sticker ki tasveer chhota loop hoti hai (WhatsApp size limit), awaaz poori
-// 60 second tak jaati hai. Pehle achi quality, size zyada ho to halki
-// quality/fps dobara try — taake 5 second ki video bhi lazmi banay.
-const ATTEMPTS = [
-    { t: 6, fps: 10, q: 45 },
-    { t: 6, fps: 8, q: 32 },
-    { t: 4, fps: 8, q: 24 },
-    { t: 3, fps: 6, q: 16 },
-    { t: 2, fps: 5, q: 10 }
-];
+const SOUND_MAX_SECONDS = 60; // sticker + awaaz dono 60 second tak
+// Poori video ka sticker: lambai utni hi, lekin size limit ke andar rakhne
+// ke liye lambi video par fps/quality khud kam ho jaati hai.
+function attemptsFor(seconds) {
+    const t = Math.max(1, Math.min(seconds || SOUND_MAX_SECONDS, SOUND_MAX_SECONDS));
+    if (t <= 12) return [
+        { t, fps: 10, q: 42 }, { t, fps: 8, q: 30 },
+        { t, fps: 6, q: 20 }, { t, fps: 5, q: 12 }
+    ];
+    if (t <= 30) return [
+        { t, fps: 6, q: 32 }, { t, fps: 5, q: 22 },
+        { t, fps: 4, q: 15 }, { t, fps: 3, q: 10 }
+    ];
+    return [
+        { t, fps: 4, q: 24 }, { t, fps: 3, q: 16 },
+        { t, fps: 3, q: 10 }, { t, fps: 2, q: 7 }
+    ];
+}
 
-async function videoToSticker(input, dir) {
+async function videoToSticker(input, dir, seconds) {
     let best = null;
-    for (let i = 0; i < ATTEMPTS.length; i++) {
-        const a = ATTEMPTS[i];
+    const attempts = attemptsFor(seconds);
+    for (let i = 0; i < attempts.length; i++) {
+        const a = attempts[i];
         const out = path.join(dir, `out${i}.webp`);
         await run(['-i', input, '-t', String(a.t), '-an',
-            // Sound sticker poora 512x512 bhara hona chahiye — cover/crop, khali kinare nahi
             '-vf', `fps=${a.fps},scale=512:512:force_original_aspect_ratio=increase,crop=512:512,format=rgba`,
-            '-loop', '0', '-c:v', 'libwebp', '-quality', String(a.q), '-compression_level', '4', out]);
+            '-loop', '0', '-c:v', 'libwebp', '-quality', String(a.q), '-compression_level', '4', out], 240000);
         const buf = fs.readFileSync(out);
         if (!best || buf.length < best.buf.length) best = { buf, seconds: a.t };
         if (buf.length <= STICKER_MAX) return { buf: addStickerExif(buf), seconds: a.t };
     }
-    // sab se chhota wala; phir bhi bara ho to WhatsApp mana kar sakta hai
     return { buf: addStickerExif(best.buf), seconds: best.seconds };
 }
 
@@ -162,8 +168,8 @@ cmd({
         for await (const c of stream) { total += c.length; if (total > MAX_BYTES) throw new Error('Video bohat bari hai (60MB se kam bhejo)'); chunks.push(c); }
         const input = path.join(dir, 'in.mp4');
         fs.writeFileSync(input, Buffer.concat(chunks));
-        const { buf: sticker } = await videoToSticker(input, dir);
         const videoSeconds = Number(video.node && video.node.seconds) || SOUND_MAX_SECONDS;
+        const { buf: sticker } = await videoToSticker(input, dir, videoSeconds);
         const sound = await extractAudio(input, dir, Math.min(videoSeconds, SOUND_MAX_SECONDS));
         if (sound) {
             // NATIVE sound sticker: ek hi message, speaker icon, tap = awaaz.
