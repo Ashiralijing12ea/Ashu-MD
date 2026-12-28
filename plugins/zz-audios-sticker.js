@@ -92,7 +92,7 @@ function addStickerExif(webp) {
 
 const MAX_BYTES = 60 * 1024 * 1024;
 const STICKER_MAX = 500 * 1024; // WhatsApp animated sticker limit ke andar
-const SOUND_MAX_SECONDS = 60; // sticker + awaaz dono 60 second tak
+const SOUND_MAX_SECONDS = 30; // WhatsApp sound sticker ki asal limit 30 second hai; is se lambi awaaz par sticker aur awaaz alag alag chale jaate hain
 // Poori video ka sticker: lambai utni hi, lekin size limit ke andar rakhne
 // ke liye lambi video par fps/quality khud kam ho jaati hai.
 function attemptsFor(seconds) {
