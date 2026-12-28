@@ -9,7 +9,7 @@ const port = process.env.PORT || 8000;
 const bodyParser = require('body-parser');
 const cors = require('cors');
 
-const BUILD_MARKER = 'ashu-fix-v42-cvideo';
+const BUILD_MARKER = 'ashu-fix-v43-cvideo-same-pixels';
 let botState = 'loading';
 let botError = null;
 

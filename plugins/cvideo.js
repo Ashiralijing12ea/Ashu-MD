@@ -2,8 +2,9 @@
 // .csong ki tarah, lekin audio ki jagah VIDEO song channel mein share hota hai.
 // Owner-only. Syntax: .cvideo <channelJID> <name>  ya sirf .cvideo <name>
 // (JID na do to env CVIDEO_CHANNEL_JID / CSONG_CHANNEL_JID, warna main channel)
-// Bari video ho to ffmpeg se chhoti (480p -> 360p -> 240p) karke bheji jati
-// hai taake channel mein upload ho jaye; quality kam ho sakti hai.
+// Bari video ho to PIXEL/RESOLUTION wahi rehti hai (downscale nahi hota);
+// sirf bitrate kam karke file chhoti ki jati hai taake channel mein upload
+// ho jaye. Bohat lambi video mein quality thori kam ho sakti hai, pixel nahi.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -48,18 +49,18 @@ async function channelJid(conn) {
     return (r && r.jid) || null;
 }
 
-// Ek encode koshish: diye gaye height par, target size ke hisaab se bitrate.
-function encodeOnce(input, out, height, durationSec) {
+// Ek encode koshish: resolution/pixel bilkul wahi, sirf bitrate target
+// size ke hisaab se. scale filter jaan-boojh kar NAHI lagaya.
+function encodeOnce(input, out, durationSec, targetBytes) {
     return new Promise((resolve) => {
         let ff = 'ffmpeg';
         try { ff = mediaDl.ffmpegLocation(); } catch (_) {}
         const dur = Math.max(10, durationSec || 180);
-        const totalKbps = Math.floor((TARGET_BYTES * 8) / dur / 1000);
+        const totalKbps = Math.floor(((targetBytes || TARGET_BYTES) * 8) / dur / 1000);
         const audioKbps = 96;
         const videoKbps = Math.max(100, totalKbps - audioKbps);
         const args = ['-hide_banner', '-y', '-i', input,
             '-map', '0:v:0', '-map', '0:a:0?',
-            '-vf', `scale=-2:'min(${height},ih)'`,
             '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
             '-b:v', videoKbps + 'k', '-maxrate', videoKbps + 'k', '-bufsize', (videoKbps * 2) + 'k',
             '-c:a', 'aac', '-b:a', audioKbps + 'k', '-ac', '2',
@@ -78,8 +79,9 @@ function encodeOnce(input, out, height, durationSec) {
     });
 }
 
-// Bari video ko chhota karo: 480p, phir 360p, phir 240p — jo pehle
-// target size ke andar aa jaye wohi bhejo. Sab fail hon to sab se chhoti wali.
+// Bari video ki file chhoti karo, pixel wahi: pehle 28MB target, na aaye
+// to 18MB, phir 10MB target par bitrate aur kam. Jo pehle target ke andar
+// aa jaye wohi bhejo; sab fail hon to sab se chhoti file wali.
 async function shrinkForChannel(buffer, durationSec) {
     if (buffer.length <= TARGET_BYTES) return buffer;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cvideo-'));
@@ -87,9 +89,9 @@ async function shrinkForChannel(buffer, durationSec) {
     let smallest = null;
     try {
         fs.writeFileSync(input, buffer);
-        for (const height of [480, 360, 240]) {
-            const out = path.join(dir, 'out' + height + '.mp4');
-            const buf = await encodeOnce(input, out, height, durationSec);
+        for (const targetMB of [28, 18, 10]) {
+            const out = path.join(dir, 'out' + targetMB + '.mp4');
+            const buf = await encodeOnce(input, out, durationSec, targetMB * 1024 * 1024);
             if (!buf) continue;
             if (!smallest || buf.length < smallest.length) smallest = buf;
             if (buf.length <= TARGET_BYTES) return buf;
@@ -128,7 +130,7 @@ cmd({
             'Example: .cvideo 120363xxxxxxxxxx@newsletter pasoori\n\n' +
             'Ya sirf: .cvideo pasoori\n' +
             '(phir video main channel mein share hogi)\n\n' +
-            'Bari video ho to chhoti karke channel mein bhej di jayegi.'
+            'Bari video ho to pixel wahi rakh kar file chhoti karke channel mein bhej di jayegi.'
         );
     }
     const guardKey = String(ctx.senderNumber || ctx.sender || ctx.from || '');
@@ -143,7 +145,7 @@ cmd({
         if (!vid) return ctx.reply('❌ Video nahi mili. Naam theek likh kar dobara try karo.');
         if (vid.seconds && vid.seconds > MAX_SECONDS) return ctx.reply('❌ Video 45 minute se lambi hai. Chhoti video try karo.');
 
-        await ctx.reply(`🎬 *${vid.title}*\n⬇️ Download karke channel mein bhej raha hoon… bari video hui to chhoti karke bhejungaa, thora waqt lagega.`);
+        await ctx.reply(`🎬 *${vid.title}*\n⬇️ Download karke channel mein bhej raha hoon… bari video hui to pixel wahi rakh kar file chhoti karke bhejungaa, thora waqt lagega.`);
         const dlRes = pre || await withTimeout(mediaDl.downloadVideo(vid.url, 480), DOWNLOAD_BUDGET_MS, 'DOWNLOAD_TIMEOUT');
         let buffer = dlRes.buffer;
         if (!buffer || buffer.length < 5000) return ctx.reply('❌ Video download nahi ho saki. Thori der baad dobara try karo.');
@@ -151,7 +153,7 @@ cmd({
 
         const durationSec = vid.seconds || dlRes.duration || 0;
         if (buffer.length > TARGET_BYTES) {
-            await ctx.reply('🗜️ Video bari hai, channel ke liye chhoti kar raha hoon…').catch(() => {});
+            await ctx.reply('🗜️ Video bari hai, pixel wahi rakh kar file chhoti kar raha hoon…').catch(() => {});
             const shrunk = await shrinkForChannel(buffer, durationSec);
             if (shrunk && shrunk.length < buffer.length) buffer = shrunk;
         }
