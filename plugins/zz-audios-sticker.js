@@ -92,7 +92,7 @@ function addStickerExif(webp) {
 
 const MAX_BYTES = 60 * 1024 * 1024;
 const STICKER_MAX = 500 * 1024; // WhatsApp animated sticker limit ke andar
-const SOUND_MAX_SECONDS = 30; // WhatsApp sound sticker ki asal limit 30 second hai; is se lambi awaaz par sticker aur awaaz alag alag chale jaate hain
+const SOUND_MAX_SECONDS = 60; // sticker + awaaz 60 second tak, ek hi sound sticker mein
 // Poori video ka sticker: lambai utni hi, lekin size limit ke andar rakhne
 // ke liye lambi video par fps/quality khud kam ho jaati hai.
 function attemptsFor(seconds) {
@@ -141,6 +141,22 @@ async function extractAudio(input, dir, seconds) {
     } catch (_) { return null; }
 }
 
+// Sound sticker seedha bhejo: Baileys ka {sticker, sound} rasta 30 second se
+// lambi awaaz rok deta hai, is liye stickerMessage ke andar audioMessage khud
+// laga kar audioStickerMessage mein wrap karte hain (speaker icon wala sticker).
+async function sendSoundSticker(conn, jid, sticker, sound, seconds, quoted) {
+    const { prepareWAMessageMedia, generateWAMessageFromContent } = require('@whiskeysockets/baileys');
+    const opts = { upload: conn.waUploadToServer };
+    const [prepared, audioPrepared] = await Promise.all([
+        prepareWAMessageMedia({ sticker, isAnimated: true }, opts),
+        prepareWAMessageMedia({ audio: sound, mimetype: 'audio/ogg; codecs=opus', seconds: Math.ceil(seconds) }, opts)
+    ]);
+    prepared.stickerMessage.audioMessage = audioPrepared.audioMessage;
+    const content = { audioStickerMessage: { message: prepared } };
+    const msg = generateWAMessageFromContent(jid, content, { userJid: conn.user && conn.user.id, quoted });
+    await conn.relayMessage(jid, msg.message, { messageId: msg.key.id });
+}
+
 cmd({
     pattern: 'audios',
     alias: ['audio', 'audiosticker', 'vsticker'],
@@ -175,7 +191,7 @@ cmd({
             // NATIVE sound sticker: ek hi message, speaker icon, tap = awaaz.
             // Baileys {sticker, sound} ko audioStickerMessage bana deta hai.
             try {
-                await conn.sendMessage(ctx.from, { sticker, sound, isAnimated: true }, { quoted: mek });
+                await sendSoundSticker(conn, ctx.from, sticker, sound, Math.min(videoSeconds, SOUND_MAX_SECONDS), mek);
             } catch (e) {
                 // Native fail (purana client/channel waghera) — purana tareeqa:
                 // sticker + awaaz voice note mein, taake kuch na rukay.
