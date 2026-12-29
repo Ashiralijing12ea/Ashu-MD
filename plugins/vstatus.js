@@ -114,6 +114,37 @@ async function downloadNode(m, found) {
     return Buffer.concat(chunks);
 }
 
+// Status ke liye statusJidList LAZMI hai: Baileys sirf list walon ko hi
+// status encrypt karke bhejta hai. List na ho to send "kamyaab" ho jata hai
+// lekin status kisi ko — khud ko bhi — nazar nahi aata (v45 ki ghalti).
+// Bot ke paas contacts store nahi, is liye list = apna number + saare
+// groups ke members (gcstatus wala proven tareeqa, bas saare groups).
+function normJid(j) {
+    const s = String(j || '');
+    if (!s.endsWith('@s.whatsapp.net')) return null;
+    const num = s.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+    return num ? num + '@s.whatsapp.net' : null;
+}
+async function buildStatusJidList(conn) {
+    const set = new Set();
+    const own = normJid(conn && conn.user && conn.user.id);
+    if (own) set.add(own);
+    try {
+        const groups = await conn.groupFetchAllParticipating();
+        for (const g of Object.values(groups || {})) {
+            for (const p of (g && g.participants) || []) {
+                const j = normJid(p.phoneNumber || p.id);
+                if (j) set.add(j);
+                if (set.size >= 1000) break;
+            }
+            if (set.size >= 1000) break;
+        }
+    } catch (e) {
+        console.error('[VSTATUS] group list nahi mili:', e && e.message);
+    }
+    return [...set];
+}
+
 cmd({
     pattern: 'vstatus',
     desc: 'Video/photo ko reply karke apne WhatsApp status par lagao (owner only)',
@@ -134,9 +165,13 @@ cmd({
 
         const caption = String(ctx.q || '').trim() || found.node.caption || '';
 
+        const statusJidList = await buildStatusJidList(conn);
+        if (!statusJidList.length) return ctx.reply('❌ Status ki list nahi ban saki. Dobara try karo.');
+        const opts = { statusJidList };
+
         if (!isVideo) {
-            await conn.sendMessage('status@broadcast', { image: media, caption });
-            return ctx.reply('✅ Photo status par lag gayi!');
+            await conn.sendMessage('status@broadcast', { image: media, caption }, opts);
+            return ctx.reply('✅ Photo status par lag gayi! (' + statusJidList.length + ' logon ko dikhegi)');
         }
 
         const seconds = Number(found.node.seconds || 0);
@@ -153,9 +188,9 @@ cmd({
             video: buffer,
             mimetype: 'video/mp4',
             caption
-        });
+        }, opts);
         conn.sendMessage(ctx.from, { react: { text: '✅', key: mek.key } }).catch(() => {});
-        return ctx.reply('✅ Video status par lag gayi! Apna status check karo.');
+        return ctx.reply('✅ Video status par lag gayi! (' + statusJidList.length + ' logon ko dikhegi) Apna status check karo.');
     } catch (err) {
         console.error('[VSTATUS]', err && err.message);
         return ctx.reply('❌ Status nahi lag saka: ' + (err && err.message ? err.message : 'unknown error')
