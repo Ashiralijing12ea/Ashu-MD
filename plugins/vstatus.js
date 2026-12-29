@@ -64,6 +64,56 @@ async function fitForStatus(buffer, durationSec) {
     }
 }
 
+// lib/msg.js mein m.quoted = { message: quotedMessage, mtype, msg, download }
+// hota hai — quoted.videoMessage NAHI hota (v44 ki ghalti yahi thi, is liye
+// reply wali video milti hi nahi thi aur help text aa jata tha).
+// .audios wala proven tareeqa: m.quoted.message ko unwrap karke node nikalo.
+function unwrap(msg) {
+    let inner = msg;
+    for (let i = 0; i < 5 && inner; i++) {
+        const nx = (inner.viewOnceMessageV2 || inner.viewOnceMessage || inner.viewOnceMessageV2Extension
+            || inner.ephemeralMessage || inner.documentWithCaptionMessage || {}).message;
+        if (!nx) break; inner = nx;
+    }
+    return inner;
+}
+function findMedia(m, mek) {
+    const rawQuoted = mek && mek.message && mek.message.extendedTextMessage
+        && mek.message.extendedTextMessage.contextInfo
+        && mek.message.extendedTextMessage.contextInfo.quotedMessage;
+    const sources = [
+        { src: m && m.quoted && m.quoted.message, quoted: true },
+        { src: rawQuoted, quoted: true },
+        { src: mek && mek.message, quoted: false }
+    ];
+    for (const { src, quoted } of sources) {
+        const inner = unwrap(src);
+        if (!inner) continue;
+        if (inner.videoMessage) return { node: inner.videoMessage, kind: 'video', quoted };
+        if (inner.imageMessage) return { node: inner.imageMessage, kind: 'image', quoted };
+        const doc = inner.documentMessage;
+        if (doc && /^video\//i.test(doc.mimetype || '')) return { node: doc, kind: 'document', quoted, asVideo: true };
+        if (doc && /^image\//i.test(doc.mimetype || '')) return { node: doc, kind: 'document', quoted, asImage: true };
+    }
+    // Aakhri sahara: m.quoted.mtype/msg (lib/msg.js hamesha ye bharta hai)
+    const q = m && m.quoted;
+    if (q && q.msg && (q.mtype === 'videoMessage' || q.mtype === 'imageMessage')) {
+        return { node: q.msg, kind: q.mtype === 'videoMessage' ? 'video' : 'image', quoted: true };
+    }
+    return null;
+}
+async function downloadNode(m, found) {
+    // Reply wali media: lib/msg.js ka quoted.download() (proven), fail ho to node se seedha.
+    if (found.quoted && m && m.quoted && typeof m.quoted.download === 'function') {
+        try { const b = await m.quoted.download(); if (b && b.length) return b; } catch (_) {}
+    }
+    const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+    const stream = await downloadContentFromMessage(found.node, found.kind);
+    const chunks = [];
+    for await (const c of stream) chunks.push(c);
+    return Buffer.concat(chunks);
+}
+
 cmd({
     pattern: 'vstatus',
     desc: 'Video/photo ko reply karke apne WhatsApp status par lagao (owner only)',
@@ -73,31 +123,23 @@ cmd({
     use: '.vstatus (video/photo ko reply karke) [caption]',
     filename: __filename
 }, async (conn, mek, m, ctx) => {
-    const quoted = m && m.quoted;
-    const vidMsg = (quoted && quoted.videoMessage) || (mek.message && mek.message.videoMessage);
-    const imgMsg = (quoted && quoted.imageMessage) || (mek.message && mek.message.imageMessage);
-    if (!vidMsg && !imgMsg) {
+    const found = findMedia(m, mek);
+    if (!found) {
         return ctx.reply('📸 *VSTATUS*\n\nVideo ya photo ko reply karke *.vstatus* likho, wahi aap ke WhatsApp status par lag jayegi.\n\nCaption chahiye to saath likh do: .vstatus mera caption');
     }
+    const isVideo = found.kind === 'video' || found.asVideo;
     try {
-        let media = null;
-        if (quoted && typeof quoted.download === 'function') {
-            media = await quoted.download();
-        } else {
-            const { downloadMediaMessage } = require('@whiskeysockets/baileys');
-            media = await downloadMediaMessage(mek, 'buffer', {}, { reuploadRequest: conn.updateMediaMessage, logger: console });
-        }
+        const media = await downloadNode(m, found);
         if (!media || !media.length) return ctx.reply('❌ Video/photo download nahi ho saki. Dobara try karo.');
 
-        const caption = String(ctx.q || '').trim()
-            || (vidMsg && vidMsg.caption) || (imgMsg && imgMsg.caption) || '';
+        const caption = String(ctx.q || '').trim() || found.node.caption || '';
 
-        if (imgMsg && !vidMsg) {
+        if (!isVideo) {
             await conn.sendMessage('status@broadcast', { image: media, caption });
             return ctx.reply('✅ Photo status par lag gayi!');
         }
 
-        const seconds = Number(vidMsg.seconds || 0);
+        const seconds = Number(found.node.seconds || 0);
         let buffer = media;
         if (seconds > MAX_SECONDS || buffer.length > TARGET_BYTES) {
             await ctx.reply('⏳ Video ' + (seconds > MAX_SECONDS ? '60 second se lambi hai, pehle 60 second ' : 'bari hai, ')
