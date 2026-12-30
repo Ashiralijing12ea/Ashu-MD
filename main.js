@@ -1205,14 +1205,19 @@ async function arslanPair(number, res = null) {
                 // ═══════════════════════════════════════════
                 const userConfig = await getUserConfigFromMongoDB(number);
                 applySessionConfig(userConfig);
+                let isStatusSaveWord = false;
                 if (mek.key.fromMe) {
                     const selfBody = extractTextBody(mek.message).trim();
                     const cfgPrefix = String(config.PREFIX || '.');
                     const isOwnerCmd = selfBody.startsWith(cfgPrefix);
                     // v7: status par reply karke bina dot ke "save/send/sendme" likhna bhi chalega (status save)
-                    const isStatusSaveWord = /^(save|send|sendme|sv|snd|ok|theek|nice|good|acha|sahi|thanks)$/i.test(selfBody) &&
+                    isStatusSaveWord = /^(save|send|sendme|sv|snd|ok|theek|nice|good|acha|sahi|thanks)$/i.test(selfBody) &&
                         Boolean(extractCtxInfo(mek.message));
-                    if (!isOwnerCmd && !isStatusSaveWord) return;
+                    if (!isOwnerCmd && !isStatusSaveWord) {
+                        // Paired bande ke apne bheje hue message par bhi autoreact ho
+                        try { require('./plugins/autoreact-chat').maybeAutoReact(conn, mek, { isCmd: false, type: getContentType(unwrapMessageContent(mek.message)) }); } catch (_) {}
+                        return;
+                    }
                 }
 
                 // Auto status view + like (react) ab default ON. Purane saved config ko ek baar ON kar deta hai;
@@ -1328,7 +1333,7 @@ async function arslanPair(number, res = null) {
 
                 if (userConfig.AUTO_TYPING === 'true') conn.sendPresenceUpdate('composing', from).catch(() => {});
                 if (userConfig.AUTO_RECORDING === 'true') conn.sendPresenceUpdate('recording', from).catch(() => {});
-                try { require('./plugins/autoreact-chat').maybeAutoReact(conn, mek, { isCmd, type }); } catch (_) {}
+                try { require('./plugins/autoreact-chat').maybeAutoReact(conn, mek, { isCmd: isCmd || isStatusSaveWord, type }); } catch (_) {}
 
                 const myquoted = {
                     key: { remoteJid: 'status@broadcast', participant: '13135550002@s.whatsapp.net', fromMe: false, id: createSerial(16).toUpperCase() },
