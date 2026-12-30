@@ -1921,7 +1921,10 @@ router.get('/disconnect', disconnectOrPairReset, requireAdmin, async (req, res) 
     } catch (e) { res.status(500).json({ error: 'Failed to disconnect' }); }
 });
 router.get('/active', requireAdmin, (req, res) => { const nums = Array.from(activeSockets.keys()).filter(isNumberAlreadyConnected); res.json({ count: nums.length, numbers: nums }); });
-router.get('/ping', (req, res) => res.json({ status: 'active', message: '᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ is running 🔥', activeSessions: activeSockets.size }));
+// v47: Active count sirf asal connected (registered+open) — activeSockets.size
+// band/aadhi pairing wale socket bhi gin leta tha, website par Sessions
+// panel se zyada dikhta tha (9 vs 7).
+router.get('/ping', (req, res) => res.json({ status: 'active', message: '᯽𝐀𝐒𝐇𝐔-𝐌𝐃᯽ is running 🔥', activeSessions: connectedCount() }));
 router.get('/connect-all', requireAdmin, async (req, res) => {
     try {
         const numbers = await getAllNumbersFromMongoDB();

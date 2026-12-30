@@ -9,7 +9,7 @@ const port = process.env.PORT || 8000;
 const bodyParser = require('body-parser');
 const cors = require('cors');
 
-const BUILD_MARKER = 'ashu-fix-v46-vstatus-jidlist';
+const BUILD_MARKER = 'ashu-fix-v47-ping-count';
 let botState = 'loading';
 let botError = null;
 
