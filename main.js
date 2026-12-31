@@ -1499,7 +1499,8 @@ router.get('/api/panel/metrics', requirePanelAuth, (req, res) => {
             hostFreeMemoryMB: +(require('os').freemem() / 1048576).toFixed(0),
             loadAverage: require('os').loadavg()
         },
-        sessions: { connected: sessions.length, tracked: activeSockets.size, items: sessions }
+        // v49: tracked sirf asal connected gine — band/disconnected number tracked mein na aaye
+        sessions: { connected: sessions.length, tracked: sessions.length, items: sessions }
     });
 });
 
